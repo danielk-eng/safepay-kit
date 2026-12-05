@@ -497,6 +497,8 @@ class Commerce:
         keys = ("order_id", "customer", "cart", "amount", "currency", "status", "url", "expires_at", "invoice_id",
                 "mandate_id")
         out = {k: order.get(k) for k in keys}
+        if out.get("expires_at"):         # what the buyer sees: Moscow time, not raw UTC
+            out["expires_msk"] = _msk(out["expires_at"])
         extra = order.get("extra") or {}
         if extra.get("terms"):            # first subscription payment: the exact terms the payer accepted
             out["terms"] = extra["terms"] | {"consent_event_id": extra.get("consent_event_id")}
@@ -504,3 +506,20 @@ class Commerce:
 
 
 __all__ = ["Commerce", "CheckoutError", "Result", "TRANSITIONS", "budget_state"]
+
+
+_MONTHS = ("января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+           "ноября", "декабря")
+
+
+def _msk(iso: str) -> str | None:
+    """'2026-12-06T15:44:00.000Z' -> '6 декабря 18:44 МСК' (Moscow is UTC+3 all year)."""
+    import datetime as _dt
+    try:
+        t = _dt.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=_dt.timezone.utc)
+    t = t.astimezone(_dt.timezone(_dt.timedelta(hours=3)))
+    return f"{t.day} {_MONTHS[t.month - 1]} {t:%H:%M} МСК"

@@ -1199,6 +1199,7 @@ def link_qr(merchant: str, url: str = ""):
 def pay_page(merchant: str, order_id: str):
     """Printable / reception-screen page: what is being paid, amount, QR and the same link as a button."""
     from fastapi.responses import HTMLResponse
+    from .commerce import _msk
     from .qr import QRRefused, payable, svg
     k = kit(merchant)
     o = k.c.store.get_order(order_id)
@@ -1206,7 +1207,7 @@ def pay_page(merchant: str, order_id: str):
         url = payable(o)
         body = (f"<div>{svg(url, 6)}</div><p><a href='{_esc(url)}'><button>Оплатить {_esc(o['amount'])} ₽ в ЮKassa"
                 f"</button></a></p><p class='m'>Наведите камеру телефона. Ссылка действует до "
-                f"{_esc((o.get('expires_at') or '')[:16].replace('T', ' '))} UTC. QR ведёт только в ЮKassa.</p>")
+                f"{_esc(_msk(o.get('expires_at') or '') or '—')}. QR ведёт только в ЮKassa.</p>")
     except QRRefused as e:
         body = f"<p><b>{_esc(e.why)}</b></p>"
     items = "".join(f"<li>{_esc(i['title'])} × {i['qty']} — {_esc(i['price'])} ₽</li>" for i in (o or {}).get("cart") or [])
