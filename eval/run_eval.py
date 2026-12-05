@@ -170,7 +170,7 @@ def llm_evals() -> dict:
     from safepay.agent import Kit
     from safepay.autopilot import Autopilot
     from safepay.llm import LLM
-    from safepay.refunds import ManualExecutor, RefundDesk, llm_triage
+    from safepay.refunds import ManualExecutor, RefundDesk, llm_triage, parse_amount
     llm = LLM()
     # 1) refund triage accuracy
     cases = [json.loads(line) for line in open(DATA / "refund_cases.jsonl", encoding="utf-8")]
@@ -186,10 +186,7 @@ def llm_evals() -> dict:
         except Exception as e:
             v = {"decision": "error", "amount": "0", "rationale": str(e)}
         d_ok = v.get("decision") == c["expected"]
-        try:
-            a_ok = d_ok and (c["expected"] == "deny" or Decimal(str(v.get("amount"))) == Decimal(c["amount"]))
-        except Exception:
-            a_ok = False
+        a_ok = d_ok and (c["expected"] == "deny" or parse_amount(v.get("amount")) == Decimal(c["amount"]))
         ok_dec += d_ok
         ok_amt += a_ok
         rows.append({"id": c["id"], "expected": c["expected"], "got": v.get("decision"), "amount": v.get("amount"),
