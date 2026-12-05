@@ -1,11 +1,10 @@
-"""Autonomous background loop: status polling, smart dunning, reconciliation.
+"""Autonomous loop: event polling, smart dunning, reissue, ledger reconciliation.
 
-Runs without a human. Every tick:
-1. polls pending invoices via MCP get_invoice and closes paid ones;
+Every tick, without a human:
+1. polls awaiting invoices through the event gateway (MCP get_invoice);
 2. reminds customers about unpaid invoices on the merchant's schedule;
-3. when an invoice expires, releases the mandate budget and re-issues a fresh
-   invoice once (only if it still fits the mandate);
-4. reconciles local orders against MCP get_payments / get_refunds.
+3. re-issues an expired invoice once, if it still fits the mandate;
+4. ``reconcile()`` compares the local ledger with YooKassa (get_payments / get_refunds).
 """
 from __future__ import annotations
 
@@ -17,8 +16,6 @@ from typing import Callable
 
 from .commerce import Commerce
 from .mcp_client import MCPError
-
-Notifier = Callable[[str, str], None]
 
 
 def _parse(ts: str) -> dt.datetime:
@@ -54,29 +51,38 @@ class Autopilot:
     def tick(self) -> TickReport:
         self.last_tick = self.now()
         rep = TickReport()
-        for order in self.store.orders(status="pending"):
+        for order in self.store.orders(status="awaiting_payment"):
             rep.checked += 1
             oid = order["order_id"]
             try:
-                st = self.c.refresh_status(oid).status
+                self.c.events.poll_invoice(order)
             except MCPError as e:
                 rep.errors.append(f"{oid}: {e}")
                 continue
-            if st == "paid":
+            st = self.store.get_order(oid)["status"]
+            if st == "completed":
                 rep.paid.append(oid)
-                self.store.send(order["customer"], f"Оплата по заказу {oid} получена, спасибо! "
-                                                   f"{self._items(order)} — всё подтверждено.")
                 continue
             if st == "expired":
                 rep.expired.append(oid)
-                self._on_expired(order, rep)
+                self._reissue(order, rep)
                 continue
             self._maybe_remind(order, rep)
+        self._thank_paid(rep)
         if rep.paid or rep.reminded or rep.expired:
             self.store.audit("autopilot", "tick", rep.as_dict())
         return rep
 
-    # --- dunning ------------------------------------------------------
+    def _thank_paid(self, rep: TickReport) -> None:
+        """Close the loop for orders completed by any event source (poll, sandbox, webhook)."""
+        for o in self.store.orders(status="completed"):
+            marker = f"Оплата по заказу {o['order_id']} получена"
+            if not any(m["text"].startswith(marker) for m in self.store.outbox(o["customer"])):
+                self.store.send(o["customer"], f"{marker}, спасибо! {self._items(o)} — всё подтверждено.")
+                if o["order_id"] not in rep.paid:
+                    rep.paid.append(o["order_id"])
+
+    # --- dunning --------------------------------------------------------
     def _maybe_remind(self, order: dict, rep: TickReport) -> None:
         sched = self.c.cfg.reminder_after_minutes
         n = int(order["reminders_sent"])
@@ -97,7 +103,7 @@ class Autopilot:
         self.store.audit("autopilot", "dunning.reminder", {"order_id": order["order_id"], "touch": n + 1})
         rep.reminded.append(order["order_id"])
 
-    def _on_expired(self, order: dict, rep: TickReport) -> None:
+    def _reissue(self, order: dict, rep: TickReport) -> None:
         if not self.c.cfg.reissue_expired or order["intent_key"].startswith("reissue:"):
             self.store.send(order["customer"], f"Счёт по заказу {order['order_id']} истёк. Напишите, если ещё актуально.")
             return
@@ -105,21 +111,21 @@ class Autopilot:
                                    idempotency_key=f"reissue:{order['order_id']}", mandate_id=order.get("mandate_id"))
         new_id = r.data["order"]["order_id"]
         done = self.c.complete_checkout(new_id)
-        if done.ok and done.status == "pending":
+        if done.ok and done.status == "awaiting_payment":
             rep.reissued.append(new_id)
             self.store.send(order["customer"], f"Предыдущая ссылка истекла, вот новая для заказа {new_id} "
                                                f"на {done.data['order']['amount']} ₽: {done.data['url']}")
             self.store.audit("autopilot", "dunning.reissued", {"old": order["order_id"], "new": new_id})
 
-    # --- reconciliation -------------------------------------------------
+    # --- reconciliation (G8) ----------------------------------------------
     def reconcile(self, since: dt.datetime | None = None) -> dict:
-        """Compare our ledger with YooKassa (MCP get_payments / get_refunds)."""
+        """Ledger vs checkouts vs YooKassa (MCP get_payments / get_refunds)."""
         since = since or (self.now() - dt.timedelta(days=1))
         since_s = since.strftime("%Y-%m-%dT%H:%M:%S.000Z")
         orders = [o for o in self.store.orders() if o["created_at"] >= since_s]
         anomalies: list[str] = []
         try:
-            payments = self.c.mcp.call("get_payments", {"created_at_gte": since_s, "limit": 100}).get("items", [])
+            payments = self.c.events.poll_payments(since_s)
         except MCPError as e:
             payments = []
             anomalies.append(f"get_payments недоступен: {e}")
@@ -130,41 +136,35 @@ class Autopilot:
             refunds, refunds_ok = [], False
             anomalies.append(f"get_refunds недоступен ({e.code or e}); возвраты сверены по локальному журналу")
         ours = {o["order_id"]: o for o in orders}
-        succeeded = [p for p in payments if p.get("status") == "succeeded"]
-        matched = set()
-        for p in succeeded:
+        for p in (p for p in payments if p.get("status") == "succeeded"):
             oid = next((k for k in ours if k in (p.get("description") or "")), None)
             if oid is None and p.get("invoice_id"):
                 oid = next((k for k, o in ours.items() if o.get("invoice_id") == p["invoice_id"]), None)
             if oid is None:
                 anomalies.append(f"оплата {p['id'][:8]}… на {p['amount']['value']} ₽ без заказа в SafePay")
-                continue
-            matched.add(oid)
-            if ours[oid]["status"] == "pending":
-                anomalies.append(f"{oid}: в ЮKassa оплачен, у нас pending — обновляю")
-                self.c.refresh_status(oid)
+            elif ours[oid]["status"] == "awaiting_payment":
+                anomalies.append(f"{oid}: в ЮKassa оплачен, у нас ожидает — обновляю")
+                self.c.events.poll_invoice(ours[oid])
+        # ledger consistency: every issued invoice has a reserve; every completed one a capture
         for o in orders:
-            if o["status"] == "uncertain":
+            types = {e["type"] for e in self.store.ledger(order_id=o["order_id"])}
+            if o["status"] in ("awaiting_payment", "completed", "expired") and "reserve" not in types:
+                anomalies.append(f"{o['order_id']}: нет проводки reserve")
+            if o["status"] == "completed" and "capture" not in types:
+                anomalies.append(f"{o['order_id']}: оплачен, но нет проводки capture")
+            if o["status"] == "unknown":
                 anomalies.append(f"{o['order_id']}: создание счёта не подтверждено — нужна проверка в ЛК")
+        orders = [o for o in self.store.orders() if o["created_at"] >= since_s]
         by_status: dict[str, int] = {}
-        for o in self.store.orders():
-            if o["created_at"] >= since_s:
-                by_status[o["status"]] = by_status.get(o["status"], 0) + 1
-        paid_sum = sum((Decimal(o["amount"]) for o in self.store.orders()
-                        if o["created_at"] >= since_s and o["status"] == "paid"), Decimal(0))
-        pending_sum = sum((Decimal(o["amount"]) for o in self.store.orders()
-                           if o["created_at"] >= since_s and o["status"] == "pending"), Decimal(0))
-        report = {
-            "since": since_s,
-            "orders": len(orders),
-            "by_status": by_status,
-            "paid_sum": str(paid_sum),
-            "pending_sum": str(pending_sum),
-            "yookassa_payments": len(payments),
-            "yookassa_succeeded": len(succeeded),
-            "yookassa_refunds": len(refunds) if refunds_ok else None,
-            "anomalies": anomalies,
-        }
+        for o in orders:
+            by_status[o["status"]] = by_status.get(o["status"], 0) + 1
+        def total(st):
+            return str(sum((Decimal(o["amount"]) for o in orders if o["status"] == st), Decimal(0)))
+        sandbox = sum(1 for e in self.store.events(500) if e["source"] == "sandbox")
+        report = {"since": since_s, "orders": len(orders), "by_status": by_status,
+                  "paid_sum": total("completed"), "pending_sum": total("awaiting_payment"),
+                  "yookassa_payments": len(payments), "yookassa_refunds": len(refunds) if refunds_ok else None,
+                  "sandbox_events": sandbox, "anomalies": anomalies}
         self.store.audit("autopilot", "reconcile", {k: v for k, v in report.items() if k != "anomalies"}
                          | {"anomalies": len(anomalies)})
         return report
