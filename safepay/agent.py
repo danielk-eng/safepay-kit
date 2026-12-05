@@ -388,6 +388,8 @@ class Kit:
         elif st == "pending_approval":
             reply = (f"Заказ на {amt} вне лимитов, которые мне выдал владелец, — передал ему на подтверждение. "
                      "Как только он подтвердит, пришлю ссылку на оплату.")
+        elif st == "denied":      # a rule said no (daily cap, mandate): tell the buyer plainly, no model needed
+            reply = f"Счёт на {amt} не выставлен: {r.get('message') or 'правила магазина не позволяют'}."
         else:
             return None           # anything unusual: the model explains (the tool is idempotent)
         return reply, [call]

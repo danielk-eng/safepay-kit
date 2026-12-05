@@ -129,3 +129,11 @@ def test_chat_catalog_and_clarify_without_llm(tmp_path):
     assert "Вот что есть" in t.reply and not k.c.store.orders(customer="ann")
     t = k.chat("customer", "ann", "Хочу абонемент на 3 занятия, у меня день рождения")
     assert "по анкете" in t.reply and "4\u00a0300" in t.reply
+
+
+def test_denied_invoice_is_explained_by_code(tmp_path):
+    k = build_kit(str(ROOT / "merchants" / "yoga_studio.yaml"), db_path=str(tmp_path / "k.db"), live=False, llm=NoLLM())
+    k.c.cfg = __import__("dataclasses").replace(k.c.cfg, daily_cap=__import__("decimal").Decimal("1000"))
+    k.chat("customer", "dan", "хочу абонемент на 30 занятий")
+    t = k.chat("customer", "dan", "да, оформляйте")
+    assert "не выставлен" in t.reply and "дневной лимит" in t.reply and t.tool_calls[0]["status"] == "denied"
