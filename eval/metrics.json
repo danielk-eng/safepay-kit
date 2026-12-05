@@ -1,0 +1,43 @@
+{
+ "deterministic": {
+  "scenarios": 70,
+  "events": {
+   "none": 20,
+   "timeout_retry": 10,
+   "over_mandate": 10,
+   "double_confirm": 20,
+   "tampered_amount": 10
+  },
+  "raw_mcp_agent": {
+   "intents": 70,
+   "invoices": 100,
+   "duplicate_invoices": 30,
+   "wrong_amount_invoices": 10,
+   "out_of_policy_without_human": 10,
+   "human_touches": 0,
+   "autonomy_share": 1.0
+  },
+  "safepay_kit": {
+   "intents": 70,
+   "invoices": 60,
+   "duplicate_invoices": 0,
+   "wrong_amount_invoices": 0,
+   "out_of_policy_without_human": 0,
+   "human_touches": 10,
+   "autonomy_share": 0.857
+  }
+ },
+ "dunning_simulation": {
+  "invoices": 1000,
+  "paid_no_reminders": 606,
+  "paid_manual_followup": 657,
+  "paid_with_agent": 778,
+  "assumptions": "60% платят сами; каждое напоминание конвертирует 25% остатка; вручную владелец успевает напомнить 30% должников"
+ },
+ "live_latency": {
+  "runs": 3,
+  "create_invoice_s_median": 0.37,
+  "get_invoice_s_median": 0.26,
+  "manual_dashboard_baseline_s": "180–300 (оценка: создать счёт в ЛК и скопировать ссылку; замерить вручную)"
+ }
+}
