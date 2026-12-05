@@ -9,7 +9,6 @@
 """
 from __future__ import annotations
 
-import os
 import uuid
 from typing import Any
 
@@ -42,12 +41,10 @@ def build_receipt(order: dict, customer_email: str | None = None, customer_phone
 
 
 class YooKassaREST:
-    def __init__(self, shop_id: str | None = None, secret: str | None = None, base: str = API,
-                 transport: httpx.BaseTransport | None = None):
-        shop_id = shop_id or os.environ.get("YOOKASSA_SHOP_ID", "")
-        secret = secret or os.environ.get("YOOKASSA_SECRET_KEY", "")
+    def __init__(self, shop_id: str, secret: str, base: str = API, transport: httpx.BaseTransport | None = None):
+        """Credentials are passed explicitly; only safepay.approvals reads them from the environment."""
         if not (shop_id and secret):
-            raise RestError("YOOKASSA_SHOP_ID / YOOKASSA_SECRET_KEY are not set")
+            raise RestError("shop id and secret key are required")
         self._http = httpx.Client(base_url=base, auth=(shop_id, secret), timeout=30, transport=transport)
 
     def __repr__(self) -> str:
