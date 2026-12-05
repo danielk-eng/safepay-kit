@@ -85,3 +85,14 @@ def test_subscription_endpoints_sandbox_billing(monkeypatch):
     assert r["subscription"]["id"] in b["charged"]
     s = client.get("/api/yoga_studio/state").json()
     assert s["billing"]["by_status"]["active"] >= 1 and s["rest_mode"] == "mock"
+
+
+def test_sandbox_billing_next_is_repeatable(monkeypatch):
+    monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
+    r = client.post("/api/yoga_studio/subscriptions", json={"customer": "sub-n", "plan_id": "monthly",
+                                                            "email": "n@example.com"}).json()
+    client.post(f"/api/yoga_studio/sandbox/simulate-paid/{r['subscription']['first_order']}", json={})
+    sid = r["subscription"]["id"]
+    for _ in range(2):
+        b = client.post("/api/yoga_studio/sandbox/billing", json={"days": "next"}).json()
+        assert sid in b["charged"] or b["charged"], b

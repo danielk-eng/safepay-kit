@@ -75,3 +75,12 @@ def test_draft_from_description_with_llm_goes_through_validation():
     assert d["by"] == "llm" and not d["problems"] and d["config"]["catalog"][1]["price"] == "900.00"
     assert d["config"]["catalog"][0]["sku"]                                  # sanitised to latin
     assert draft_from_description("кофейня")["by"] == "template"
+
+
+def test_rule_draft_without_llm_parses_prices():
+    from safepay.onboarding import draft_from_description
+    r = draft_from_description("Барбершоп в Казани: стрижка 1500, борода 800, комплекс 2100; возврат если мастер не пришёл")
+    assert r["by"] == "rules" and not r["problems"]
+    assert [(c["sku"], c["price"]) for c in r["config"]["catalog"]] == [
+        ("strizhka", "1500.00"), ("boroda", "800.00"), ("kompleks", "2100.00")]
+    assert r["config"]["merchant"]["id"] == "barbershop-v-kazani"

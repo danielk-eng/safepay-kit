@@ -663,8 +663,15 @@ async def sandbox_billing(merchant: str, req: Request):
         for sub in k.billing.all():
             if sub.get("payment_method_id") and sub["status"] in ("active", "past_due"):
                 api.mock_transport.decline(sub["payment_method_id"], 1, str(b["decline"])[:40])
-    days = max(0, min(int(b.get("days", 0)), 400))
-    now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+    real = dt.datetime.now(dt.timezone.utc)
+    if str(b.get("days", "next")) == "next":      # jump to the earliest due charge (repeatable demo clicks)
+        due = [dt.datetime.fromisoformat(s["next_charge_at"].replace("Z", "+00:00")) for s in k.billing.all()
+               if s["status"] in ("active", "past_due") and s.get("next_charge_at")]
+        now = max(real, min(due) + dt.timedelta(minutes=1)) if due else real + dt.timedelta(days=31)
+        days = round((now - real).total_seconds() / 86400, 1)
+    else:
+        days = max(0, min(int(b.get("days", 0)), 400))
+        now = real + dt.timedelta(days=days)
     k.c.store.audit(owner, "sandbox.billing", {"days": days, "decline": b.get("decline")})
     return {"sandbox": True, "as_of": now.isoformat()[:19], **k.billing.tick(now), **k.billing.stats()}
 

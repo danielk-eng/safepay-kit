@@ -121,7 +121,8 @@ class SmartDunning:
         if habit is not None and abs(local.hour - habit) <= 2:
             why.append(f"обычное время оплат клиента ({habit}:00)")
         d = DunningDecision("send", why, tone="срочный" if last_call else ("мягкий" if n == 0 else "нейтральный"))
-        self._write(order, d, left_h, habit)
+        # left_h is in shop-time (scaled for the demo); the customer sees wall-clock hours
+        self._write(order, d, left_h / time_scale if left_h is not None else None, habit)
         return d
 
     def _write(self, order: dict, d: DunningDecision, left_h: float | None, habit: int | None) -> None:

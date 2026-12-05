@@ -102,7 +102,7 @@
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-subs"><div id="subs"></div>
-        <div class="row"><button class="sandbox" data-bill="31">sandbox: +31 день</button><button class="sandbox" data-bill="31" data-dec="insufficient_funds">sandbox: +31 день, недостаточно средств</button><button class="sandbox" data-bill="31" data-dec="card_expired">sandbox: +31 день, карта истекла</button></div>
+        <div class="row"><button class="sandbox" data-bill="next">sandbox: к следующему списанию</button><button class="sandbox" data-bill="next" data-dec="insufficient_funds">sandbox: следующее списание, недостаточно средств</button><button class="sandbox" data-bill="next" data-dec="card_expired">sandbox: следующее списание, карта истекла</button></div>
         <p class="mute" style="font-size:12px">Первый платёж подписки — согласие клиента; владелец подписывает recurring-мандат, каждое списание проверяется по нему. Повторы по причине отказа: недостаточно средств → ближайший день зарплаты, мягкие → 1/3/5 дней, жёсткие → стоп.</p></div>
       <div class="pane" id="p-risk"><div id="risk"></div></div>
       <div class="pane" id="p-disp"><div class="row" style="margin:0 0 8px"><input id="d_order" placeholder="заказ, например SP-XXXXXX"><select id="d_reason"><option value="fraud">клиент не совершал платёж</option><option value="not_received">услуга не получена</option><option value="not_as_described">не соответствует</option><option value="duplicate">двойное списание</option><option value="subscription_canceled">после отмены подписки</option></select><button class="sandbox" id="d_open">sandbox: банк открыл спор</button></div><div id="disp"></div><pre id="disp_out" class="mono"></pre></div>
@@ -194,7 +194,7 @@ async function loadBrief(refresh, llm){
 $('#b_refresh').onclick = () => loadBrief(true, false);
 $('#b_llm').onclick = () => loadBrief(true, true);
 document.querySelectorAll('[data-bill]').forEach(b => b.onclick = async () => {
-  const r = await ownerPost(`/api/${M.id}/sandbox/billing`, {days: +b.dataset.bill, decline: b.dataset.dec || null});
+  const r = await ownerPost(`/api/${M.id}/sandbox/billing`, {days: b.dataset.bill === 'next' ? 'next' : +b.dataset.bill, decline: b.dataset.dec || null});
   if (r) $('#report').textContent = 'Биллинг: ' + JSON.stringify({charged: r.charged, declined: r.declined, retry: r.retry_scheduled, stopped: r.stopped, mrr: r.mrr});
   refresh();
 });

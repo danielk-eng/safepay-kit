@@ -20,6 +20,12 @@ SYSTEM = """Ты — помощник владельца малого бизне
 сначала деньги, потом что требует решения сегодня. Используй только числа из фактов. JSON: {"text": "..."}"""
 
 
+def _n(n: int, one: str, few: str, many: str) -> str:
+    n = int(n)
+    w = one if n % 10 == 1 and n % 100 != 11 else few if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else many
+    return f"{n} {w}"
+
+
 class Briefing:
     def __init__(self, kit, now=None):
         self.k = kit
@@ -80,7 +86,7 @@ class Briefing:
                  f"За сутки: выручка {y['gross']} ₽, возвраты {y['refunds']} ₽, чистыми {y['net']} ₽; "
                  f"заказов {y['orders']}, оплачено {y['paid']}."]
         if f["unpaid"]["count"]:
-            lines.append(f"Не оплачено: {f['unpaid']['count']} счетов на {f['unpaid']['amount']} ₽ "
+            lines.append(f"Не оплачено: {_n(f['unpaid']['count'], 'счёт', 'счёта', 'счетов')} на {f['unpaid']['amount']} ₽ "
                          f"(напоминания за неделю вернули {f['reminders_week']['recovered']} ₽).")
         todo = []
         if d["approvals"]:

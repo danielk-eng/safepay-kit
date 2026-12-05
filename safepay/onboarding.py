@@ -147,13 +147,48 @@ def parse_config(body: dict) -> dict:
     raise OnboardingError("нужно поле config (объект) или yaml (строка)")
 
 
-def draft_from_description(description: str, llm=None, timeout: float = 25.0) -> dict:
+_TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
+                     ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+
+
+def _slug(text: str) -> str:
+    t = "".join(_TRANSLIT.get(ch, ch) for ch in text.lower())
+    return re.sub(r"-+", "-", re.sub(r"[^a-z0-9]+", "-", t)).strip("-")[:30]
+
+
+def _rule_draft(text: str) -> dict | None:
+    """No-LLM fallback: 'стрижка 1500, борода 800' -> catalog items; first clause before ':' is the name."""
+    head, _, rest = text.partition(":")
+    items = re.findall(r"([А-Яа-яЁёA-Za-z][^,;:\d]{1,60}?)\s*[—–-]?\s*(\d[\d ]{1,8})\s*(?:₽|руб\w*|р\.)?", rest or text)
+    cat = []
+    for title, price in items[:12]:
+        title = title.strip(" .")
+        sku = _slug(title) or f"item-{len(cat)}"
+        if sku in {c["sku"] for c in cat}:
+            continue
+        cat.append({"sku": sku, "title": title[:1].upper() + title[1:], "price": f"{int(price.replace(' ', ''))}.00",
+                    "aliases": [title.lower()], "max_qty": 1})
+    if not cat:
+        return None
+    name = head.strip()[:60] if rest else "Мой бизнес"
+    rules = re.findall(r"(возврат[^.;]*)", text, re.I)
+    return {"merchant": {"id": _slug(name) if len(_slug(name)) >= 3 else "my-business", "name": name,
+                         "owner_name": "Владелец", "tone": "вежливо и коротко"},
+            "catalog": cat, **({"refunds": {"rules": "\n".join(f"- {r.strip()}" for r in rules), "window_days": 14}}
+                               if rules else {})}
+
+
+def draft_from_description(description: str, llm=None, timeout: float = 40.0) -> dict:
     """Plain-language description -> config proposal (LLM; without it a minimal template)."""
     text = description.strip()[:3000]
     base = {"merchant": {"id": "my-business", "name": "Мой бизнес", "owner_name": "Владелец",
                          "tone": "вежливо и коротко"},
             "catalog": [{"sku": "service", "title": "Услуга", "price": "1000.00", "max_qty": 1}]}
     by = "template"
+    rule = _rule_draft(text) if text else None
+    if rule:
+        base, by = rule, "rules"
     if llm and text:
         try:
             from concurrent.futures import ThreadPoolExecutor
@@ -162,8 +197,7 @@ def draft_from_description(description: str, llm=None, timeout: float = 25.0) ->
             ex.shutdown(wait=False)
             r = fut.result(timeout=timeout)
             if r.get("catalog"):
-                slug = re.sub(r"[^a-z0-9-]", "", (r.get("name") or "biz").lower().encode("ascii", "ignore")
-                              .decode().replace(" ", "-"))[:30] or "my-business"
+                slug = _slug(str(r.get("name") or "")) or "my-business"
                 base = {"merchant": {"id": slug if len(slug) >= 3 else "my-business",
                                      "name": str(r.get("name") or "Мой бизнес"),
                                      "owner_name": str(r.get("owner_name") or "Владелец"),

@@ -66,3 +66,10 @@ def test_autopilot_uses_smart_planner_and_logs_why(env):
     log = env.store.get_order(o["order_id"])["extra"]["dunning"]
     assert log[0]["why"]
     assert Autopilot(env.com, now=lambda: t + dt.timedelta(minutes=5), smart=True).tick().reminded == []
+
+
+def test_demo_time_scale_does_not_leak_into_customer_text(env):
+    t = dt.datetime(2026, 12, 7, 9, 0, tzinfo=UTC)
+    o = issue(env, t - dt.timedelta(minutes=2), ttl_h=24)
+    d = SmartDunning(env.com).decide(o, t, time_scale=60)      # 2 real min = 120 shop min
+    assert d.action == "send" and "~24 ч" in d.text
