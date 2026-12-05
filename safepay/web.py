@@ -165,6 +165,26 @@ def demo_pay(merchant: str, order_id: str):
     return k.c.refresh_status(order_id).as_dict()
 
 
+@app.get("/x402/{merchant}/{sku}")
+def x402_resource(merchant: str, sku: str, req: Request):
+    """Pay-per-request resource: HTTP 402 with a YooKassa invoice until paid."""
+    from .x402 import requirements, settle
+    k = kit(merchant)
+    item = k.c.cfg.item(sku)
+    if not item:
+        raise HTTPException(404, "unknown sku")
+    client = (req.headers.get("x-client-id") or req.client.host if req.client else "anon")[:64]
+    pay = req.headers.get("x-payment")
+    if pay:
+        ok, body = settle(k.c, client, sku, pay)
+        if ok:
+            return JSONResponse({"resource": {"sku": sku, "title": item.title,
+                                              "access": f"Доступ к «{item.title}» открыт"}},
+                                headers={"X-PAYMENT-RESPONSE": json.dumps(body)})
+        return JSONResponse(body, status_code=402)
+    return JSONResponse(requirements(k.c, client, sku, k.mandate_id), status_code=402)
+
+
 @app.get("/api/mcp/tools")
 def mcp_tools():
     k = kit(next(iter(MERCHANTS)))
