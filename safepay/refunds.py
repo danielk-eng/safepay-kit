@@ -70,30 +70,29 @@ class RestExecutor:
     """POST /v3/refunds with Idempotence-Key. Used only after owner approval."""
     name = "rest"
 
-    def __init__(self, shop_id: str, secret: str, base: str = "https://api.yookassa.ru/v3"):
-        self._auth = (shop_id, secret)
-        self.base = base
+    def __init__(self, api=None):
+        from .rest import YooKassaREST
+        self.api = api or YooKassaREST()
 
     def __repr__(self) -> str:
         return "RestExecutor(***)"
 
     def execute(self, order: dict, amount: str, idempotence_key: str) -> dict:
+        from .rest import RestError
         if not order.get("payment_id"):
             return {"status": "failed", "error": "у заказа нет payment_id"}
-        r = httpx.post(f"{self.base}/refunds", auth=self._auth, timeout=30,
-                       headers={"Idempotence-Key": idempotence_key},
-                       json={"payment_id": order["payment_id"],
-                             "amount": {"value": amount, "currency": order["currency"]}})
-        if r.status_code >= 400:
-            return {"status": "failed", "error": f"HTTP {r.status_code}"}
-        d = r.json()
+        try:
+            d = self.api.refund(order["payment_id"], {"value": amount, "currency": order["currency"]}, idempotence_key)
+        except (RestError, httpx.HTTPError) as e:
+            return {"status": "failed", "error": str(e)[:200]}
         return {"status": "executed" if d.get("status") in ("succeeded", "pending") else "failed",
                 "refund_id": d.get("id"), "yookassa_status": d.get("status")}
 
 
 def executor_from_env() -> RefundExecutor:
-    sid, sec = os.environ.get("YOOKASSA_SHOP_ID"), os.environ.get("YOOKASSA_SECRET_KEY")
-    return RestExecutor(sid, sec) if sid and sec else ManualExecutor()
+    if os.environ.get("YOOKASSA_SHOP_ID") and os.environ.get("YOOKASSA_SECRET_KEY"):
+        return RestExecutor()
+    return ManualExecutor()
 
 
 class RefundDesk:

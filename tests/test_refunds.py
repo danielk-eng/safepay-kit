@@ -73,3 +73,21 @@ def test_parse_amount_variants():
     assert parse_amount("2500.00 ₽") == Decimal("2500.00")
     assert parse_amount("1.234,50") == Decimal("1234.50")
     assert parse_amount("нет") is None
+
+
+def test_rest_executor_uses_idempotence_key(env):
+    import httpx
+    from safepay.refunds import RestExecutor
+    from safepay.rest import YooKassaREST
+    keys = []
+
+    def handler(req):
+        keys.append(req.headers.get("Idempotence-Key"))
+        return httpx.Response(200, json={"id": "r1", "status": "succeeded"})
+
+    desk = RefundDesk(env.com, fake_triage, RestExecutor(YooKassaREST("1", "s", transport=httpx.MockTransport(handler))))
+    oid = _paid(env)
+    ap = desk.request(oid, "я заболела").data["approval_id"]
+    r = desk.decide(ap, True, "owner")
+    assert r.status == "executed" and keys[0].startswith("refund-")
+    assert desk.decide(ap, True, "owner").status == "invalid"   # no double execution
