@@ -46,6 +46,28 @@ def test_demo_release_only_in_public_demo(monkeypatch):
     assert r["ok"] and Decimal(r["spent_today"]) >= 0
 
 
+def test_demo_archive_test_traffic(monkeypatch):
+    monkeypatch.delenv("SAFEPAY_OWNER_PIN", raising=False)
+    monkeypatch.delenv("SAFEPAY_PUBLIC_DEMO", raising=False)
+    assert client.post("/api/yoga_studio/demo/archive-test-traffic", json={}).status_code == 403
+    monkeypatch.setenv("SAFEPAY_PUBLIC_DEMO", "1")
+    k = kit("yoga_studio")
+    testy = k.c.create_checkout("maria999999", [{"sku": "single"}]).data["order"]["order_id"]
+    demo = k.c.create_checkout("demo:reset-check-1", [{"sku": "single"}]).data["order"]["order_id"]
+    agent = k.c.create_checkout("acp:anon:ff00", [{"sku": "single"}]).data["order"]["order_id"]
+    real = k.c.create_checkout("maria", [{"sku": "single"}]).data["order"]["order_id"]
+    r = client.post("/api/yoga_studio/demo/archive-test-traffic", json={}).json()
+    assert r["archived"] >= 3
+    orders = {o["order_id"]: o for o in client.get("/api/yoga_studio/state").json()["orders"]}
+    assert orders[testy]["archived"] and orders[demo]["archived"] and orders[agent]["archived"]
+    assert not orders[real]["archived"]                  # the live demo narrative never matches
+    again = client.post("/api/yoga_studio/demo/archive-test-traffic", json={}).json()
+    assert again["archived"] == 0                        # idempotent
+    back = client.post("/api/yoga_studio/demo/archive-test-traffic", json={"unarchive": True}).json()
+    assert back["unarchived"] >= 3                       # reversible, nothing is deleted
+    assert (k.c.store.get_order(testy).get("extra") or {}).get("archived") is False
+
+
 def test_tick_budget_polls_least_recently_polled_first_and_skips_released(env):
     from safepay.autopilot import Autopilot
     ap = Autopilot(env.com)

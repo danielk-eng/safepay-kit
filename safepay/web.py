@@ -391,7 +391,8 @@ def state(merchant: str):
         mandates.append({**{x: m.get(x) for x in ("id", "budget", "max_per_order", "exp", "allowed_skus",
                                                     "purpose", "issued_by")}, "revoked": m["_revoked"], "ledger": b})
     return {"tick_ms": getattr(k, "last_tick_ms", {}),
-            "orders": [k.c._public(o) | {"reminders_sent": o["reminders_sent"], "created_at": o["created_at"]}
+            "orders": [k.c._public(o) | {"reminders_sent": o["reminders_sent"], "created_at": o["created_at"],
+                                         "archived": bool((o.get("extra") or {}).get("archived"))}
                        for o in s.orders()][-50:],
             "approvals": s.approvals()[-30:], "outbox": s.outbox()[-30:], "mandates": mandates,
             "cart_mandates": [{x: m.get(x) for x in ("id", "intent_mandate_id", "order_id", "amount", "cart_hash",
@@ -1287,3 +1288,37 @@ async def demo_release_unpaid(merchant: str, req: Request):
         amount += float(o["amount"])
     k.c.store.audit("owner", "demo.cap_released", {"orders": n, "amount": f"{amount:.2f}"})
     return {"ok": True, "released": n, "amount": f"{amount:.2f}", **k.c.limits()}
+
+
+# Customer names the automation generates: rehearsals (maria<ts>, cart<ts>, stud<ts>, liar<ts>, sub<ts>,
+# corp-reh<ts>), e2e runs (e2e-*, demo:e2e-*, corp-e2e*), agent traffic (acp:*, x402:*), demo plumbing (demo:*).
+# The live demo narrative uses plain names (maria, test) — they never match.
+TEST_TRAFFIC_RE = r"^(demo:|e2e|acp:|x402:|probe|(cart|corp-reh|corp-e2e|liar|stud|sub|maria)\d)"
+
+
+@app.post("/api/{merchant}/demo/archive-test-traffic")
+async def demo_archive_test_traffic(merchant: str, req: Request):
+    """Demo only (SAFEPAY_PUBLIC_DEMO=1, owner action): hide rehearsal/eval orders from the console so it tells
+    the demo story instead of test traffic. Non-destructive and reversible: orders stay in the store and feed
+    ledger, analytics and audit as before — the console simply doesn't list rows flagged extra.archived unless
+    asked. Not available outside the public demo."""
+    import re
+    if not public_demo():
+        raise HTTPException(403, "only in the public demo")
+    body = await req.json() if (await req.body()) else {}
+    _owner(req, body)
+    rx = re.compile(str(body.get("pattern") or TEST_TRAFFIC_RE))
+    unarchive = bool(body.get("unarchive"))
+    k = kit(merchant)
+    n = 0
+    for o in k.c.store.orders():
+        if not rx.search(o.get("customer") or ""):
+            continue
+        ex = o.get("extra") or {}
+        if bool(ex.get("archived")) == (not unarchive):
+            continue
+        k.c.store.update_order(o["order_id"], extra={**ex, "archived": not unarchive})
+        n += 1
+    k.c.store.audit("owner", "demo.test_traffic_unarchived" if unarchive else "demo.test_traffic_archived",
+                    {"orders": n, "pattern": rx.pattern})
+    return {"ok": True, "unarchived" if unarchive else "archived": n}
