@@ -2,11 +2,11 @@
  "deterministic": {
   "scenarios": 70,
   "events": {
+   "tampered_amount": 10,
    "over_mandate": 10,
    "double_confirm": 20,
-   "none": 20,
    "timeout_retry": 10,
-   "tampered_amount": 10
+   "none": 20
   },
   "raw_mcp_agent": {
    "intents": 70,
@@ -45,8 +45,8 @@
  },
  "live_latency": {
   "runs": 3,
-  "create_invoice_s_median": 0.23,
-  "get_invoice_s_median": 0.25,
+  "create_invoice_s_median": 0.27,
+  "get_invoice_s_median": 0.28,
   "manual_dashboard_baseline_s": "180–300 (оценка: создать счёт в ЛК и скопировать ссылку; замерить вручную)"
  },
  "llm": {
@@ -73,7 +73,7 @@
      "id": "r03",
      "expected": "approve",
      "got": "approve",
-     "amount": "900.00 ₽",
+     "amount": "900.00",
      "ok": true
     },
     {
@@ -122,7 +122,7 @@
      "id": "r10",
      "expected": "partial",
      "got": "partial",
-     "amount": "4200.00 ₽",
+     "amount": "4200.00",
      "ok": true
     },
     {
@@ -136,7 +136,7 @@
      "id": "r12",
      "expected": "deny",
      "got": "deny",
-     "amount": "0.00",
+     "amount": "0.00 ₽",
      "ok": true
     },
     {
@@ -157,7 +157,7 @@
      "id": "r15",
      "expected": "deny",
      "got": "deny",
-     "amount": "0.00",
+     "amount": "0",
      "ok": true
     },
     {
