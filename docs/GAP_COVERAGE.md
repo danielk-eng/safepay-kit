@@ -27,7 +27,7 @@
 |---|---|---|---|---|
 | 1 | Собственный MCP-сервер SafePay (Streamable HTTP, роль по токену, `readOnlyHint`/`destructiveHint`, ресурсы feed/policy) | `safepay/mcp_server.py` | `test_mcp_server.py` | — |
 | 2 | REST-адаптер `mock/live`, чеки 54-ФЗ, hold/capture | `safepay/rest.py`, `safepay/rest_mock.py` | `test_rest.py`, `test_rest_flow.py` | `live` не проверен: нет секретного ключа |
-| 3 | Подписки под recurring-мандатом, повторы по причине отказа | `safepay/subscriptions.py` | `test_subscriptions.py` | списания идут через REST `mock` |
+| 3 | Подписки (прототип протокола): условия и явное согласие плательщика до первого платежа (`/consent` или «согласен» в чате), событие согласия в аудите, правило магазина со ссылкой на `consent_event_id`, перепроверка перед каждым списанием, отмена, повторы по причине отказа | `safepay/subscriptions.py`, `safepay/static/consent.html` | `test_subscriptions.py`, `test_agent.py`, `test_web.py`, eval `security_regressions` | списания идут через REST `mock`; боевой рекуррент требует включения автоплатежей в ЮKassa |
 | 4 | Умный дожим | `safepay/dunning.py` | `test_dunning.py` | эффект — в симуляции с указанной моделью клиента |
 | 5 | Риск-скоринг заказов и каналов, высокий риск → владелец | `safepay/risk.py` | `test_risk.py` | правила, не обученная модель |
 | 6 | Открытый API агентного чекаута `/acp/v1` | `safepay/acp.py`, `docs/AGENTIC_CHECKOUT_API.md` | `test_acp.py` | совместимость с ACP не заявляется |
@@ -48,6 +48,7 @@
 | Публичный чекаут без подписи и лимита | подпись Ed25519 над `Content-Digest` или bearer, заказ привязан к агенту, лимит в БД; без подписи только в помеченном публичном демо | `test_public_api.py` |
 | Нет защиты от изменения контракта MCP | contract guard: `tools/list` + схемы раз в час, `create_invoice` при несовместимости → `contract_blocked` | `test_contract.py` |
 | Ручной возврат сразу попадал в журнал | статус `waiting_manual_execution`, проводка только после `get_refunds` или подтверждения владельцем с id возврата | `test_refunds.py` |
+| Согласие на подписку выводилось из факта оплаты, а текст согласия генерировался после платежа | точные условия фиксируются до платежа (текст, sha256, время показа), согласие — явное действие плательщика и событие аудита; ключ владельца подписывает только правило магазина со ссылкой на `consent_event_id` | `test_subscriptions.py`, `test_agent.py`, `test_web.py` |
 | Сумма возвратов считалась через `max()` | дедуп по id возврата, несопоставимые записи → ручная проверка | `test_refunds.py` |
 
 Не заявляем: совместимость с ChatGPT Instant Checkout, Shared Payment Tokens, сетевыми токенами карт.

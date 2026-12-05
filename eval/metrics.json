@@ -363,7 +363,12 @@
    "stale_approval_invoices": "0/20",
    "manual_refunds_booked_before_verification": "0/10",
    "forged_or_tampered_user_mandates_accepted": "0/20",
-   "incompatible_contract_writes_blocked": "10/10"
+   "incompatible_contract_writes_blocked": "10/10",
+   "recurring_orders_before_consent": "0/10",
+   "tampered_consent_accepted": "0/10",
+   "charges_without_payer_consent_record": "0/10",
+   "charges_with_consent": 5,
+   "_rerun_at": "2026-12-05 05:56 CST (deterministic, after P0 consent)"
   }
  }
 }
