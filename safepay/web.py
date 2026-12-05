@@ -217,6 +217,7 @@ def _maybe_tick(k) -> None:
         try:
             k.autopilot.tick()
             k.billing.tick()
+            k.briefing.maybe_send()
         except Exception:  # never break the console because of a transient MCP error
             pass
 
@@ -535,6 +536,15 @@ async def wallet_revoke(merchant: str, req: Request):
     b = await req.json()
     w = kit(merchant).c.wallet
     return _wallet_call(lambda: w.revoke(str(b["customer"])[:64], str(b["kid"]), str(b["target"]), str(b["sig"])))
+
+
+# --- daily owner briefing (#14) ------------------------------------------------------
+@app.get("/api/{merchant}/briefing")
+def briefing(merchant: str, refresh: int = 0, llm: int = 0):
+    k = kit(merchant)
+    if refresh or not k.briefing.latest():
+        return k.briefing.build(use_llm=bool(llm))
+    return k.briefing.latest()
 
 
 # --- marketplace payouts (#9) ------------------------------------------------------
