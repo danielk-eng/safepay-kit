@@ -355,7 +355,7 @@ async def chat(merchant: str, req: Request):
     scope = "owner" if b.get("scope") == "owner" else "customer"
     actor = _owner(req, b) if scope == "owner" else str(b.get("customer") or "guest")[:64]
     turn = k.chat(scope, actor, str(b.get("text", ""))[:2000])
-    return {"reply": turn.reply, "tool_calls": turn.tool_calls, "flagged": turn.flagged, "ms": turn.ms,
+    return {"reply": turn.reply, "tool_calls": turn.tool_calls, "flagged": turn.flagged, "ms": turn.ms, "llm": turn.llm,
             "outbox": k.c.store.outbox(actor)[-5:] if scope == "customer" else []}
 
 

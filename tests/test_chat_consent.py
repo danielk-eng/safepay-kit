@@ -86,8 +86,17 @@ def test_one_message_order_with_explicit_request_still_works(kit, env):
         calls["n"] += 1
         return first(messages, tools) if calls["n"] == 1 else step2(messages, tools)
     kit.llm.chat = chat
-    kit.chat("customer", "bob", "Хочу разовое занятие, выставляйте счёт")
-    assert env.store.get_order(oid_holder["oid"])["status"] == "awaiting_payment"
+    t = kit.chat("customer", "bob", "Хочу разовое занятие, выставляйте счёт")
+    # the model only picked the items; code issued the invoice (same-message consent), no second model call
+    assert env.store.orders(customer="bob")[-1]["status"] == "awaiting_payment" and calls["n"] == 1
+    assert [c["tool"] for c in t.tool_calls] == ["create_checkout", "complete_checkout"] and t.tool_calls[1]["by"]
+
+
+def test_model_cart_text_is_written_by_code(kit, env):
+    kit.llm.steps = [[("create_checkout", {"items": [{"sku": "single", "qty": 1}]})], "MUST NOT BE USED"]
+    t = kit.chat("customer", "eve", "мне бы что-нибудь на один раз")
+    assert "Выставить счёт" in t.reply and "MUST NOT" not in t.reply and len(kit.llm.steps) == 1
+    assert env.store.orders(customer="eve")[-1]["status"] == "ready_for_payment"
 
 
 def test_changed_cart_is_shown_then_yes_confirms_it(kit, env):

@@ -231,6 +231,7 @@ class Turn:
     tool_calls: list[dict] = field(default_factory=list)
     flagged: bool = False
     ms: int = 0
+    llm: list = field(default_factory=list)     # per model call: model, fallback used, ms (no content)
 
 
 class Kit:
@@ -603,9 +604,12 @@ class Kit:
         if scope == "customer" and not self.billing.plans():   # shorter request: no subscription tools to read
             tools = [t for t in tools if t["function"]["name"] not in _SUB_TOOLS]
         calls: list[dict] = []
+        self._llm_log: list = []
         for _ in range(max_steps):
             try:
                 m = self.llm.chat(msgs, tools=tools)
+                if isinstance(getattr(self.llm, "last", None), dict):
+                    self._llm_log.append(dict(self.llm.last))
             except Exception as e:      # both the model and its fallback failed: say so, never hang or 500
                 self.c.store.audit("llm", "llm.unavailable", {"error": type(e).__name__})
                 reply = ("Извините, я сейчас отвечаю медленно. Назовите, пожалуйста, позицию из каталога "
@@ -613,7 +617,7 @@ class Kit:
                         "Извините, не успела ответить — повторите, пожалуйста, последнее сообщение."
                 msgs.pop() if msgs and msgs[-1].get("role") == "user" and not calls else None
                 self._remember(scope, actor, text, reply, calls)
-                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
+                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000), self._llm_log)
             tcs = getattr(m, "tool_calls", None) or []
             if not tcs:
                 reply = (m.content or "").strip()
@@ -623,7 +627,7 @@ class Kit:
                         self._mark_shown(actor, o, self._turn_id[actor])
                 msgs.append({"role": "assistant", "content": reply})
                 self._remember(scope, actor, text, reply, calls)
-                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
+                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000), self._llm_log)
             msgs.append({"role": "assistant", "content": m.content or "", "tool_calls": [
                 {"id": tc.id, "type": "function", "function": {"name": tc.function.name,
                                                                "arguments": tc.function.arguments}} for tc in tcs]})
@@ -642,6 +646,25 @@ class Kit:
                         shown_order = od
                 msgs.append({"role": "tool", "tool_call_id": tc.id,
                              "content": json.dumps(out, ensure_ascii=False, default=str)[:4000]})
+            # The model only had to pick the items: the cart text (amounts) is written by code, saving a whole
+            # second model call. «…и выставьте счёт» in the same message is the buyer's consent to exactly this cart.
+            if (scope == "customer" and shown_order and shown_order.get("status") == "ready_for_payment"
+                    and all(tc.function.name in ("create_checkout", "update_cart") for tc in tcs)
+                    and all(c["ok"] for c in calls[-len(tcs):])):
+                from .chat_consent import issue_intent
+                from .quick_order import cart_reply
+                o = self.c.store.get_order(shown_order["order_id"])
+                done = self._issue(actor, o, "code: клиент попросил счёт") if (not flagged and issue_intent(text)) else None
+                if done:
+                    reply, extra = done
+                    calls += extra
+                else:
+                    self._mark_shown(actor, o, self._turn_id[actor])
+                    pre = (m.content or "").strip()
+                    reply = (pre + "\n\n" if pre and not re.search(r"\d", pre) else "") + cart_reply(shown_order)
+                msgs.append({"role": "assistant", "content": reply})
+                self._remember(scope, actor, text, reply, calls)
+                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000), self._llm_log)
         reply = "Секунду, уточняю детали — напишите, пожалуйста, ещё раз, что нужно."
         msgs.append({"role": "assistant", "content": reply})
-        return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
+        return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000), self._llm_log)
