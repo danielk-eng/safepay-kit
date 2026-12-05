@@ -39,7 +39,10 @@ def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigne
 def build_kit(merchant_path: str | None = None, db_path: str | None = None, live: bool | None = None,
               llm=None) -> Kit:
     cfg = load_config(merchant_path)
-    store = Store(db_path or os.environ.get("SAFEPAY_DB", f"/tmp/safepay-{cfg.merchant_id}.db"))
+    if db_path is None:
+        db_dir = os.environ.get("SAFEPAY_DB_DIR", "/tmp")
+        db_path = os.path.join(db_dir, f"safepay-{cfg.merchant_id}.db")
+    store = Store(db_path)
     if live is None:
         live = bool(os.environ.get("YOOKASSA_MCP_TOKEN"))
     mcp = YooKassaMCP() if live else FakeYooKassaMCP()
