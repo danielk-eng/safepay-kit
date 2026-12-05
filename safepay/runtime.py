@@ -1,0 +1,58 @@
+"""Build a merchant runtime from environment + merchant YAML."""
+from __future__ import annotations
+
+import os
+from decimal import Decimal
+
+from .agent import Kit
+from .autopilot import Autopilot
+from .commerce import Commerce
+from .config import MerchantConfig, load_config
+from .fake_mcp import FakeYooKassaMCP
+from .llm import LLM
+from .mandates import MandateSigner, budget_state, check_open_mandate, new_open_mandate
+from .mcp_client import YooKassaMCP
+from .refunds import RefundDesk, executor_from_env, llm_triage
+from .store import Store
+
+
+def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigner) -> str | None:
+    """Return a valid standing mandate id, issuing one from the merchant config if needed."""
+    import datetime as dt
+    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for m in reversed(store.mandates()):
+        if (m.get("merchant_id") == cfg.merchant_id and not m["_revoked"] and m["exp"] > now
+                and signer.verify(m) and m.get("issued_by") == "config"):
+            return m["id"]
+    if not cfg.agent_mandate:
+        return None
+    a = cfg.agent_mandate
+    m = new_open_mandate(signer, cfg.merchant_id, budget=Decimal(str(a["budget"])),
+                         max_per_order=Decimal(str(a["max_per_order"])), currency=cfg.currency,
+                         allowed_skus=a.get("allowed_skus"), hours=int(a.get("hours", 168)),
+                         purpose=a.get("purpose", ""), issued_by="config")
+    store.save_mandate(m)
+    store.audit("owner", "mandate.issued", {k: m[k] for k in ("id", "budget", "max_per_order", "exp")})
+    return m["id"]
+
+
+def build_kit(merchant_path: str | None = None, db_path: str | None = None, live: bool | None = None,
+              llm=None) -> Kit:
+    cfg = load_config(merchant_path)
+    store = Store(db_path or os.environ.get("SAFEPAY_DB", f"/tmp/safepay-{cfg.merchant_id}.db"))
+    if live is None:
+        live = bool(os.environ.get("YOOKASSA_MCP_TOKEN"))
+    mcp = YooKassaMCP() if live else FakeYooKassaMCP()
+    signer = MandateSigner()
+    commerce = Commerce(cfg, mcp, store, signer)
+    if llm is None and os.environ.get("LLM_API_KEY"):
+        llm = LLM()
+    refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, executor_from_env())
+    mid = ensure_agent_mandate(cfg, store, signer)
+    kit = Kit(commerce, llm, refunds, Autopilot(commerce), default_mandate_id=lambda: mid)
+    kit.live = live
+    kit.mandate_id = mid
+    return kit
+
+
+__all__ = ["build_kit", "ensure_agent_mandate", "budget_state", "check_open_mandate"]
