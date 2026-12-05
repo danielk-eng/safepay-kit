@@ -17,8 +17,10 @@ def test_gigachat_cloud_ru_preset():
 def test_yandex_preset_and_overrides():
     pc = provider_config({"LLM_PROVIDER": "yandexgpt", "YANDEX_FOLDER_ID": "b1g", "LLM_API_KEY": "k"})
     assert pc["model"] == "gpt://b1g/yandexgpt/latest" and pc["key_env"] == "LLM_API_KEY"
-    pc = provider_config({"LLM_PROVIDER": "gigachat", "LLM_MODEL": "ai-sage/GigaChat3-10B-A1.8B"})
+    pc = provider_config({"LLM_PROVIDER": "gigachat", "GIGACHAT_MODEL": "ai-sage/GigaChat3-10B-A1.8B",
+                          "LLM_BASE_URL": "https://api.tokenrouter.com/v1", "LLM_MODEL": "deepseek/x"})
     assert pc["model"] == "ai-sage/GigaChat3-10B-A1.8B" and not pc["configured"]
+    assert pc["base_url"].startswith("https://foundation-models.api.cloud.ru")     # leftovers don't leak
 
 
 def test_unknown_provider_falls_back():

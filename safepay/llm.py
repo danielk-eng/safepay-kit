@@ -29,9 +29,14 @@ def provider_config(env: dict | None = None) -> dict:
     env = os.environ if env is None else env
     name = (env.get("LLM_PROVIDER") or "tokenrouter").lower()
     p = PROVIDERS.get(name) or PROVIDERS["tokenrouter"]
-    model = env.get("LLM_MODEL") or p["model"].replace("{folder}", env.get("YANDEX_FOLDER_ID", "<folder>"))
+    name = name if name in PROVIDERS else "tokenrouter"
+    if name == "tokenrouter":      # generic OpenAI-compatible endpoint: LLM_BASE_URL / LLM_MODEL apply
+        base, model = env.get("LLM_BASE_URL") or p["base"], env.get("LLM_MODEL") or p["model"]
+    else:                          # a named RU provider: its preset wins over leftover generic settings
+        base = p["base"]
+        model = env.get(f"{name.upper()}_MODEL") or p["model"].replace("{folder}", env.get("YANDEX_FOLDER_ID", "<folder>"))
     key_env = p["key_env"] if env.get(p["key_env"]) else "LLM_API_KEY"
-    return {"provider": name if name in PROVIDERS else "tokenrouter", "base_url": env.get("LLM_BASE_URL") or p["base"],
+    return {"provider": name, "base_url": base,
             "model": model, "key_env": key_env, "configured": bool(env.get(key_env)), "ru_hosted": p["ru_hosted"]}
 
 
