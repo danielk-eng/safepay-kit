@@ -20,16 +20,23 @@
 
 ## Чем это отличается от «LLM + MCP»
 
-У ЮKassa MCP нет ключа идемпотентности, metadata и понятия агента. SafePay Kit добавляет поверх MCP протоколы, которые на Западе есть у Google AP2, Stripe ACP и Visa Intelligent Commerce:
+Visa, Mastercard и Stripe проверяют мандаты и токены на стороне сети; в РФ этого слоя нет, поэтому SafePay Kit проверяет те же ограничения у мерчанта, до вызова MCP ЮKassa.
+
+У MCP ЮKassa нет ключа идемпотентности, metadata, вебхуков, money-out и понятия агента. SafePay Kit добавляет поверх него слои, которые у AP2, ACP, Visa/Mastercard и Stripe живут в сети или у PSP. Полная карта разрывов G1–G12 — в `docs/GAP_COVERAGE.md`.
 
 | Слой | Что даёт | Где в коде |
 |---|---|---|
-| **Мандаты в стиле AP2** | Владелец подписывает полномочие: бюджет, лимит на заказ, разрешённые товары, срок. Агент под каждую корзину выпускает checkout-мандат (хеш корзины и сумма). Подпись HMAC-SHA256, ключ модель не видит. | `safepay/mandates.py` |
-| **Виртуальный бюджет агента** | Неоплаченный счёт резервирует бюджет, оплата его списывает, истечение освобождает. | `budget_state()` |
-| **Агентный чекаут в стиле ACP** | Фид товаров, корзина, `complete_checkout` → ровно один `create_invoice`, даже при повторах и таймаутах. | `safepay/commerce.py` |
-| **Dunning и сверка** | Напоминания, перевыставление, сверка с ЮKassa, отчёт. | `safepay/autopilot.py` |
-| **Refund desk** | Проверки в коде → LLM-разбор по политике → решение владельца → исполнение через REST или инструкция для ЛК → проверка. | `safepay/refunds.py` |
-| **Защита** | Цены только из каталога, клиент привязан к сессии, у клиента и владельца разные наборы инструментов, флаг prompt-injection, аудит-лог с цепочкой хешей. | `safepay/agent.py`, `safepay/store.py` |
+| **Мандаты в стиле AP2** (G1) | Владелец подписывает intent-мандат (бюджет, лимит на заказ, SKU, срок, режим human-not-present) своим ключом Ed25519. Агент под каждую корзину выпускает cart-мандат своим ключом: хеш корзины, сумма, ссылка на intent-мандат. Ключи модель не видит. | `safepay/mandates.py` |
+| **Бюджет как журнал проводок** (G2, G8) | `reserve` при выставлении счёта, `capture` при оплате, `release` при истечении, `refund` после решения владельца. Остаток мандата считается из журнала. | `safepay/store.py` (ledger), `Commerce.budget()` |
+| **Intent store** (G3) | Ключ идемпотентности считает код: `sha256(merchant, checkout, op, mandate, amount, cart_hash, attempt)`. Запись до вызова MCP, повтор отдаёт тот же счёт, таймаут → `unknown` и блок до сверки. Связь заказ↔счёт хранится у нас, раз в MCP нет metadata. | `safepay/intents.py` |
+| **Агентный чекаут в стиле ACP** (G4) | Фид товаров и явная машина состояний: `ready_for_payment → pending_approval → complete_in_progress → awaiting_payment → completed / expired / canceled`, `unknown` для неподтверждённых вызовов. Переходы через compare-and-set. | `safepay/commerce.py` |
+| **Event gateway** (G5) | Опрос `get_invoice` / `get_payments` и вебхуки ЮKassa (allowlist IP + обязательный повторный GET через MCP) превращаются в подписанные HMAC внутренние события с дедупом по `(object_id, status)`. Автомат статусов и журнал слушают только их. | `safepay/events.py` |
+| **Approval gateway** (G6) | Единственный держатель секретного ключа REST. Агент может только предложить refund / capture / cancel; исполняет шлюз после клика владельца. Можно вынести в отдельный процесс (`safepay/approval_service.py`, запросы с HMAC). У инструментов агента аннотации `readOnlyHint` / `destructiveHint`, деструктивных среди них нет. | `safepay/approvals.py`, `safepay/agent.py`, `GET /api/tools` |
+| **Dunning и сверка** (G7, G8) | Напоминания, перевыставление истёкшего счёта в рамках мандата, отчёт сверки журнала с `get_payments` / `get_refunds`. | `safepay/autopilot.py` |
+| **Agent guard для x402** (G9, G11) | Внешний агент подписывает запрос Ed25519 (key id, время, nonce); ключи в allowlist мерчанта, повтор nonce и просроченная подпись отклоняются. | `safepay/x402.py` |
+| **Защита диалога** | Цены только из каталога, клиент привязан к сессии, разные наборы инструментов у клиента и владельца, флаг prompt-injection, аудит-лог с цепочкой хешей. | `safepay/agent.py`, `safepay/store.py` |
+
+Состояние (заказы, мандаты, журнал, события, аудит) хранится в Postgres (Neon через Vercel, схема на мерчанта) и переживает перезагрузку страницы и холодный старт. Локально и в тестах — SQLite.
 
 ## MCP ЮKassa: что реально доступно
 
@@ -46,19 +53,26 @@
 
 Создания возвратов и автоплатежей в MCP нет, это ограничение ЮKassa: деньги от магазина двигает только человек. Поэтому возврат проходит через карточку владельца, а исполняется через REST API (`POST /v3/refunds` с `Idempotence-Key`, если задан секретный ключ) или вручную в личном кабинете.
 
+## Ограничения тестового магазина и sandbox
+
+- **Счета тестового магазина создаются по-настоящему, но оплатить их нельзя:** на странице счёта только кнопка «Оплатить», затем «Не удалось оплатить счёт» (пример: `in-32a5f079-0000-0050-bcbe-0f54189e3083`).
+- Поэтому в консоли владельца есть действие **«sandbox: simulate payment.succeeded»**. Оно не меняет статус напрямую: событие идёт через тот же event gateway, автомат статусов и журнал, что и реальный опрос `get_invoice`, и помечено `source=sandbox` в событиях, журнале и аудите. Реальный опрос `get_invoice` при этом продолжает работать.
+- **`create_payment` требует чек 54-ФЗ** («Receipt is missing or illegal»), а MCP чек не принимает. Варианты: REST `POST /v3/payments` с `receipt` и секретным ключом (`safepay/rest.py`, `build_receipt`), или отключить обязательные чеки в настройках магазина.
+- `get_refunds` в тестовом магазине отвечает forbidden; остаток к возврату тогда считается по локальному журналу.
+
 ## Платёж за запрос (x402 на рублях)
 
-Coinbase x402 возвращает в HTTP код 402 для машинных платежей в стейблкоинах. SafePay Kit делает то же на ЮKassa:
+Coinbase x402 возвращает в HTTP код 402 для машинных платежей в стейблкоинах. SafePay Kit делает то же на ЮKassa, а внешний агент подтверждает, кто он:
 
 ```bash
-curl -i https://safepay-kit-doug-e06f.vercel.app/x402/online_school/mentor-hour -H 'X-Client-Id: bot-1'
-# HTTP 402 + {"accepts":[{"scheme":"yookassa-invoice","maxAmountRequired":"2000.00","orderId":"SP-…","paymentUrl":"https://yookassa.ru/my/i/…"}]}
-# после оплаты счёта:
-curl -i …/x402/online_school/mentor-hour -H 'X-Client-Id: bot-1' -H 'X-PAYMENT: SP-…'
-# HTTP 200 + ресурс, в заголовке X-PAYMENT-RESPONSE расписка
+python examples/x402_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_studio trial
+# 1) подписанный GET → HTTP 402 + {"accepts":[{"scheme":"yookassa-invoice","maxAmountRequired":"500.00",
+#    "payer":"demo-agent","orderId":"SP-…","paymentUrl":"https://yookassa.ru/my/i/…"}]}
+# 2) после оплаты: подписанный GET с X-PAYMENT: SP-… → HTTP 200 + ресурс, в X-PAYMENT-RESPONSE расписка
+curl -i https://safepay-kit-doug-e06f.vercel.app/x402/yoga_studio/trial   # без подписи → 401
 ```
 
-Повторный запрос без оплаты возвращает тот же счёт, второй счёт не создаётся. Код: `safepay/x402.py`.
+Заголовки: `X-Agent-Key-Id`, `X-Agent-Created` (±5 минут), `X-Agent-Nonce` (одноразовый), `X-Agent-Signature` = Ed25519 от `METHOD\nPATH\nCREATED\nNONCE\nX-PAYMENT`. Публичные ключи агентов — в `x402.agents` YAML мерчанта; `demo-agent` — открытый тестовый ключ. Повторный запрос того же агента возвращает тот же счёт. Код: `safepay/x402.py`.
 
 ## Расширения через REST API (нужен секретный ключ магазина)
 
@@ -73,18 +87,38 @@ curl -i …/x402/online_school/mentor-hour -H 'X-Client-Id: bot-1' -H 'X-PAYMENT
 
 ## Архитектура
 
-```
-Клиент (чат) ──► LLM-агент ── tools (customer) ──► Commerce ──► Mandate gate ──► MCP ЮKassa
-                     │                                 │                           ▲
-Владелец ──► LLM-агент ── tools (owner)                ├── Store (SQLite, audit) │
-           консоль: одобрения, мандаты          Autopilot (poll, dunning, reconcile)
-                                                RefundDesk ──► владелец ──► REST / ЛК
+> Visa, Mastercard и Stripe проверяют мандаты и токены на стороне сети; в РФ этого слоя нет, поэтому SafePay Kit проверяет те же ограничения у мерчанта, до вызова MCP ЮKassa
+
+```mermaid
+flowchart LR
+    C[Покупатель в чате] --> CA[LLM-агент<br/>инструменты customer]
+    X[Внешний агент] -->|Ed25519 подпись, nonce| AG[Agent guard G9<br/>x402 адаптер G11]
+    O[Владелец] --> OA[LLM-агент<br/>инструменты owner, только propose_*]
+    O -->|клик в консоли| AP
+    CA --> CO[Checkout G4<br/>машина состояний]
+    AG --> CO
+    CO --> MS[Mandate service G1<br/>intent Ed25519 владельца → cart Ed25519 агента]
+    MS --> IS[Intent store G3<br/>ключ считает код]
+    IS -->|create_invoice| MCP[(MCP ЮKassa)]
+    MCP -->|get_invoice / get_payments| EG[Event gateway G5<br/>HMAC события, дедуп]
+    WH[Вебхуки ЮKassa<br/>allowlist IP] -->|re-GET через MCP| EG
+    SB[sandbox: simulate payment.succeeded] -.->|тот же путь| EG
+    EG --> CO
+    EG --> LD[Ledger G2/G8<br/>reserve, capture, release, refund]
+    LD --> RC[Сверка и отчёт G8]
+    EG --> DN[Dunning G7]
+    OA -->|propose refund/capture/cancel| AP[Approval gateway G6<br/>единственный держатель секрета]
+    AP -->|после одобрения| REST[(REST API ЮKassa<br/>или инструкция для ЛК)]
+    CO --- DB[(Postgres / SQLite<br/>заказы, мандаты, журнал, аудит)]
 ```
 
 - `safepay/mcp_client.py` — клиент MCP (Streamable HTTP, JSON-RPC 2.0), разбор ошибок, токен не логируется.
+- `safepay/db.py`, `safepay/store.py` — Postgres (схема на мерчанта) или SQLite; заказы, intents, события, журнал, мандаты, заявки, аудит с цепочкой хешей.
 - `safepay/fake_mcp.py` — эмулятор с теми же инструментами и инъекцией сбоев для тестов и eval.
 - `safepay/config.py` + `merchants/*.yaml` — настройка под клиента.
-- `safepay/web.py` + `safepay/static/index.html` — чат, консоль владельца, API фида и чекаута.
+- `safepay/web.py` + `safepay/static/index.html` — чат, консоль владельца, API фида, чекаута, вебхуков и x402.
+
+Чего здесь нет и что мы не заявляем: совместимости с ChatGPT Instant Checkout, Shared Payment Tokens и сетевыми токенами карт. Протоколы AP2 и ACP взяты как образец формы данных и состояний, не как совместимая реализация.
 
 ## Настройка под другого клиента
 
@@ -147,8 +181,10 @@ python eval/run_eval.py         # метрики, без сети
 - Секреты только из окружения, `.env` в `.gitignore`; токены не попадают в ответы, логи и аудит.
 - Сумма счёта считается из каталога; модель передаёт только `sku` и количество.
 - Клиент видит только свои заказы; список платежей магазина доступен только владельцу.
-- После таймаута на создание счёта повтор заблокирован до сверки.
-- Возврат: проверка остатка в коде, повторная проверка перед исполнением, `Idempotence-Key`.
+- После таймаута на создание счёта повтор заблокирован до сверки; владелец указывает id счёта из ЛК или разрешает повтор.
+- Возврат: проверка остатка в коде, повторная проверка перед исполнением, `Idempotence-Key`; секрет REST читает только `safepay/approvals.py`.
+- Вебхук никогда не меняет статус сам: объект перечитывается через MCP.
+- В публичном демо действия владельца открыты; для реального магазина задайте `SAFEPAY_OWNER_PIN`.
 
 ## Лицензия
 
