@@ -69,7 +69,9 @@ class Commerce:
         self.events = events or EventGateway(store, mcp)
         self.events.handlers.append(self._on_event)
         from .risk import RiskEngine
+        from .wallet import Wallet
         self.risk = RiskEngine(self)
+        self.wallet = Wallet(self)
 
     # --- state machine --------------------------------------------------
     def _move(self, order: dict, new: str, **fields) -> dict:
@@ -177,6 +179,21 @@ class Commerce:
 
         if customer_email and not (order.get("extra") or {}).get("email"):
             order = self.store.update_order(order_id, extra={**(order.get("extra") or {}), "email": customer_email})
+        if self.wallet.enrolled(order["customer"]):
+            # the buyer protects purchases with their own key: a human signature must cover this order
+            proof, why = self.wallet.covering(order)
+            if not proof:
+                self.store.audit("wallet", "checkout.needs_user_signature", {"order_id": order_id, "why": why[:3]})
+                return Result(False, "needs_user_confirmation",
+                              "покупатель защищает покупки своим ключом: подтвердите заказ в кошельке",
+                              {"reasons": why[:3], "confirm": {"order_id": order_id, "cart_hash": order["cart_hash"],
+                                                               "amount": order["amount"]},
+                               "confirm_url": f"/wallet?mid={self.cfg.merchant_id}&customer={order['customer']}"
+                                              f"&order={order_id}",
+                               "order": self._public(order)})
+            order = self.store.update_order(order_id, extra={**(order.get("extra") or {}),
+                                                             "user_mandate": proof.get("id") or "confirmation",
+                                                             "user_proof": proof})
         if not owner_approved and self.risk.enabled:
             verdict = self.risk.assess(order)
             order = self._get(order_id)

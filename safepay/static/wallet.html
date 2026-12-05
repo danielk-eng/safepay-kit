@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кошелёк мандатов покупателя — SafePay Kit</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#5c6670; --line:#e3e6ea; --acc:#0b62d6; --ok:#137333; --warn:#b3261e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { padding:16px 24px; background:var(--card); border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0 0 4px; }
+  header p { margin:0; color:var(--mute); max-width:820px; }
+  main { display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:16px; padding:16px 24px; max-width:1200px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  label { display:block; margin:8px 0 2px; color:var(--mute); font-size:12px; }
+  select, input, button { font:inherit; }
+  select, input { padding:6px 8px; border:1px solid var(--line); border-radius:6px; background:#fff; width:100%; }
+  button { padding:6px 12px; border:1px solid var(--acc); background:var(--acc); color:#fff; border-radius:6px; cursor:pointer; margin-top:10px; }
+  button.ghost { background:#fff; color:var(--acc); }
+  button.no { border-color:var(--warn); background:#fff; color:var(--warn); margin:0; padding:2px 8px; font-size:12px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:500; }
+  .mono { font:12px ui-monospace,Menlo,monospace; word-break:break-all; }
+  .ok { color:var(--ok); } .bad { color:var(--warn); }
+  #log { font:12px ui-monospace,Menlo,monospace; white-space:pre-wrap; color:var(--mute); max-height:220px; overflow:auto; }
+  .skus label { display:inline-flex; gap:4px; align-items:center; margin-right:10px; color:var(--ink); font-size:13px; }
+  .skus input { width:auto; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Кошелёк мандатов покупателя</h1>
+  <p>Ключ Ed25519 создаётся в этом браузере (WebCrypto) и не покидает его: на сервер уходит только публичный ключ.
+     Вы подписываете, что может купить ваш ИИ-агент: лимит, срок, товары. Без вашей подписи магазин не выставит счёт.</p>
+</header>
+<main>
+  <section class="card">
+    <h2>1. Ключ</h2>
+    <label>Магазин</label><select id="merchant"></select>
+    <label>Ваше имя у агента (customer id)</label><input id="customer" value="lena">
+    <div id="keyinfo" class="mono" style="margin-top:8px"></div>
+    <button id="enroll">Создать ключ в браузере и привязать</button>
+    <div id="support" class="bad" style="margin-top:6px"></div>
+  </section>
+
+  <section class="card">
+    <h2>2. Мандат для агента</h2>
+    <label>Лимит, ₽</label><input id="max" value="2000.00">
+    <label>Заказов не больше</label><input id="orders" type="number" value="3">
+    <label>Срок, дней (до 31)</label><input id="days" type="number" value="7">
+    <label>Разрешённые товары (пусто = любые)</label><div id="skus" class="skus"></div>
+    <button id="sign">Подписать мандат</button>
+  </section>
+
+  <section class="card">
+    <h2>3. Подтвердить один заказ</h2>
+    <label>Номер заказа (из ответа агента)</label><input id="order" placeholder="SP-XXXXXX">
+    <div id="orderinfo" class="mono" style="margin-top:6px"></div>
+    <button id="confirm" class="ghost">Проверить и подписать заказ</button>
+  </section>
+
+  <section class="card" style="grid-column:1/-1">
+    <h2>Мои ключи и мандаты</h2>
+    <table><thead><tr><th>Что</th><th>Параметры</th><th>Статус</th><th></th></tr></thead><tbody id="list"></tbody></table>
+    <div id="log"></div>
+  </section>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const log = m => { $('#log').textContent = new Date().toLocaleTimeString() + '  ' + m + '\n' + $('#log').textContent; };
+const b64u = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+// canonical JSON: sorted keys, no spaces (same bytes as safepay.wallet.canonical)
+const canon = v => Array.isArray(v) ? '[' + v.map(canon).join(',') + ']'
+  : (v && typeof v === 'object') ? '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + canon(v[k])).join(',') + '}'
+  : JSON.stringify(v);
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)} : {});
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.detail || r.status);
+  return j;
+}
+// --- IndexedDB key storage (CryptoKey objects are structured-cloneable; private key is non-extractable)
+function db() { return new Promise((ok, no) => { const r = indexedDB.open('safepay-wallet', 1);
+  r.onupgradeneeded = () => r.result.createObjectStore('keys'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
+async function idb(op, key, val) { const d = await db(); return new Promise((ok, no) => {
+  const t = d.transaction('keys', op === 'get' ? 'readonly' : 'readwrite').objectStore('keys');
+  const r = op === 'get' ? t.get(key) : op === 'del' ? t.delete(key) : t.put(val, key); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
+const slot = () => `${$('#merchant').value}:${$('#customer').value.trim()}`;
+async function myKey() { return idb('get', slot()); }
+async function sign(obj) {
+  const k = await myKey(); if (!k) throw new Error('сначала создайте ключ');
+  const sig = await crypto.subtle.sign({name:'Ed25519'}, k.privateKey, new TextEncoder().encode(canon(obj)));
+  return {kid: k.kid, sig: b64u(sig)};
+}
+let merchants = [];
+async function init() {
+  merchants = await api('/api/merchants');
+  $('#merchant').innerHTML = merchants.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
+  const q = new URLSearchParams(location.search);
+  if (q.get('merchant')) $('#merchant').value = q.get('merchant');
+  if (q.get('mid')) { const f = merchants.find(m => m.merchant_id === q.get('mid')); if (f) $('#merchant').value = f.id; }
+  if (q.get('customer')) $('#customer').value = q.get('customer');
+  if (q.get('order')) $('#order').value = q.get('order');
+  try { await crypto.subtle.generateKey({name:'Ed25519'}, false, ['sign','verify']); }
+  catch (e) { $('#support').textContent = 'Этот браузер не поддерживает Ed25519 в WebCrypto (нужен Chrome 137+, Safari 17+, Firefox 129+).'; }
+  render();
+}
+async function render() {
+  const m = merchants.find(x => x.id === $('#merchant').value);
+  $('#skus').innerHTML = (m?.catalog || []).map(i => `<label><input type="checkbox" value="${esc(i.id || i.sku)}">${esc(i.title)}</label>`).join('');
+  const k = await myKey();
+  $('#keyinfo').innerHTML = k ? `ключ <b>${esc(k.kid)}</b> в этом браузере · закрытая часть неизвлекаема` : 'ключа в этом браузере нет';
+  const st = await api(`/api/${$('#merchant').value}/wallet/${encodeURIComponent($('#customer').value.trim())}`);
+  const rows = Object.entries(st.keys).map(([kid, v]) => `<tr><td>ключ ${esc(kid)}${k && k.kid === kid ? ' (этот браузер)' : ''}</td>
+     <td class="mono">${esc(v.public_key.slice(0, 22))}… · ${esc(v.label)}</td><td class="${v.revoked ? 'bad' : 'ok'}">${v.revoked ? 'отозван' : 'активен'}</td>
+     <td>${v.revoked ? '' : `<button class="no" data-revoke="${esc(kid)}">отозвать</button>`}</td></tr>`)
+    .concat(st.mandates.map(r => { const x = r.mandate; return `<tr><td>мандат ${esc(x.id)}</td>
+     <td>до ${esc(x.max_amount)} ₽ · ${esc(x.max_orders)} заказов · ${x.allowed_skus ? esc(x.allowed_skus.join(', ')) : 'любые товары'} · до ${esc(x.exp.slice(0,10))}</td>
+     <td class="${r.revoked ? 'bad' : 'ok'}">${r.revoked ? 'отозван' : 'действует'}</td>
+     <td>${r.revoked ? '' : `<button class="no" data-revoke="${esc(x.id)}">отозвать</button>`}</td></tr>`; }));
+  $('#list').innerHTML = rows.join('') || '<tr><td colspan="4">пока пусто</td></tr>';
+  document.querySelectorAll('[data-revoke]').forEach(b => b.onclick = () => revoke(b.dataset.revoke));
+}
+$('#merchant').onchange = render; $('#customer').onchange = render;
+$('#enroll').onclick = async () => { try {
+  const pair = await crypto.subtle.generateKey({name:'Ed25519'}, false, ['sign','verify']);
+  const pub = b64u(await crypto.subtle.exportKey('raw', pair.publicKey));
+  const body = {customer: $('#customer').value.trim(), public_key: pub, label: navigator.userAgent.split(') ')[0].slice(0, 50)};
+  const old = await myKey();
+  if (old) { const s = await sign({action:'add_key', customer: body.customer, public_key: pub}); body.cosign = s; }
+  const r = await api(`/api/${$('#merchant').value}/wallet/enroll`, body);
+  await idb('put', slot(), {kid: r.kid, privateKey: pair.privateKey, publicKey: pair.publicKey});
+  log(`ключ ${r.kid} привязан; на сервере только публичная часть`); render();
+} catch (e) { log('ошибка: ' + e.message); } };
+$('#sign').onclick = async () => { try {
+  const m = merchants.find(x => x.id === $('#merchant').value);
+  const st = await api(`/api/${m.id}/wallet/${encodeURIComponent($('#customer').value.trim())}`);
+  const now = new Date(), exp = new Date(now.getTime() + Math.min(31, +$('#days').value || 7) * 864e5);
+  const iso = d => d.toISOString().slice(0, 19) + 'Z';
+  const skus = [...document.querySelectorAll('#skus input:checked')].map(i => i.value);
+  const mandate = {vct:'safepay.mandate.user.1', id:'UM-' + crypto.randomUUID().slice(0, 8).toUpperCase(), merchant: st.merchant_id,
+    customer: $('#customer').value.trim(), max_amount: (+$('#max').value).toFixed(2), max_orders: +$('#orders').value || 1,
+    allowed_skus: skus.length ? skus : null, iat: iso(now), exp: iso(exp)};
+  const s = await sign(mandate);
+  await api(`/api/${m.id}/wallet/mandates`, {customer: mandate.customer, kid: s.kid, mandate, sig: s.sig});
+  log(`мандат ${mandate.id} подписан: до ${mandate.max_amount} ₽, ${mandate.max_orders} заказов`); render();
+} catch (e) { log('ошибка: ' + e.message); } };
+$('#confirm').onclick = async () => { try {
+  const mid = $('#merchant').value, oid = $('#order').value.trim();
+  const o = await api(`/api/${mid}/orders/${encodeURIComponent(oid)}`);
+  $('#orderinfo').textContent = `${o.order_id}: ${o.cart.map(i => i.title + ' × ' + i.qty).join(', ')} — ${o.amount} ₽`;
+  if (!confirm(`Подписать заказ ${o.order_id} на ${o.amount} ₽?`)) return;
+  const s = await sign({action:'confirm_order', order_id: o.order_id, cart_hash: o.cart_hash, amount: o.amount});
+  const r = await api(`/api/${mid}/wallet/confirm`, {customer: $('#customer').value.trim(), kid: s.kid, order_id: o.order_id, sig: s.sig});
+  log(`заказ подтверждён → ${r.checkout.status}${r.checkout.data?.url ? ' · ссылка на оплату: ' + r.checkout.data.url : ''}`);
+} catch (e) { log('ошибка: ' + e.message); } };
+async function revoke(target) { try {
+  const customer = $('#customer').value.trim();
+  const s = await sign({action:'revoke', customer, target});
+  await api(`/api/${$('#merchant').value}/wallet/revoke`, {customer, kid: s.kid, target, sig: s.sig});
+  if (target === (await myKey())?.kid) await idb('del', slot());
+  log(`${target} отозван`); render();
+} catch (e) { log('ошибка: ' + e.message); } }
+init();
+</script>
+</body>
+</html>

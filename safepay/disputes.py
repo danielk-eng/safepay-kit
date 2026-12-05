@@ -33,7 +33,8 @@ REASONS = {
 }
 # which proofs a bank expects for each reason
 REQUIRED = {
-    "fraud": ["intent_mandate", "cart_mandate", "agent_identity", "payment_event", "transcript", "audit_chain"],
+    "fraud": ["intent_mandate", "cart_mandate", "agent_identity", "payment_event", "transcript", "audit_chain",
+              "user_signature"],
     "not_received": ["cart", "receipt", "payment_event", "fulfillment", "transcript"],
     "not_as_described": ["cart", "receipt", "transcript", "terms"],
     "duplicate": ["intent_store", "ledger", "payment_event"],
@@ -56,6 +57,7 @@ LABELS = {
     "recurring_mandate": "подписанный recurring-мандат",
     "consent": "согласие клиента (первый платёж с сохранением карты)",
     "subscription_history": "история подписки и отмены",
+    "user_signature": "подпись покупателя (мандат из его кошелька)",
 }
 
 LETTER_SYSTEM = """Ты — специалист по спорным платежам интернет-магазина. Напиши ответ в банк по диспуту на русском:
@@ -188,6 +190,10 @@ class DisputeDesk:
             if sub:
                 have["subscription_history"] = {k: sub.get(k) for k in ("id", "status", "plan_id", "history",
                                                                         "created_at", "canceled_at")}
+        if extra.get("user_proof"):
+            have["user_signature"] = {**extra["user_proof"], "note": "покупатель подписал мандат своим ключом "
+                                      "(WebCrypto Ed25519, ключ хранится только у него)"}
+            have.setdefault("agent_identity", {"customer": cust})
         have["audit_chain"] = {"verified": st.verify_audit(), "entries_for_order": len(audit),
                                "first": audit[0]["hash"] if audit else None}
         if extra.get("risk"):

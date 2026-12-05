@@ -83,7 +83,8 @@ def merchants():
     out = []
     for mid in MERCHANTS:
         k = kit(mid)
-        out.append({"id": mid, "name": k.c.cfg.name, "owner": k.c.cfg.owner_name, "live": k.live,
+        out.append({"id": mid, "merchant_id": k.c.cfg.merchant_id, "name": k.c.cfg.name, "owner": k.c.cfg.owner_name,
+                    "live": k.live,
                     "catalog": k.c.product_feed(), "refund_rules": k.c.cfg.refunds.rules,
                     "mandate_id": k.mandate_id})
     return out
@@ -318,6 +319,71 @@ async def analytics_ask(merchant: str, req: Request):
     b = await req.json()
     _owner(req, b)
     return kit(merchant).analyst.ask(str(b.get("question", "")))
+
+
+# --- customer mandate wallet (#10) --------------------------------------------------
+@app.get("/wallet")
+def wallet_page():
+    return FileResponse(ROOT / "safepay" / "static" / "wallet.html")
+
+
+def _wallet_call(fn):
+    from .wallet import WalletError
+    try:
+        return fn()
+    except WalletError as e:
+        raise HTTPException(400, str(e))
+    except (KeyError, TypeError) as e:
+        raise HTTPException(400, f"missing field: {e}")
+
+
+@app.get("/api/{merchant}/orders/{order_id}")
+def order_public(merchant: str, order_id: str):
+    k = kit(merchant)
+    o = k.c.store.get_order(order_id)
+    if not o:
+        raise HTTPException(404, "order not found")
+    return {**k.c._public(o), "cart_hash": o["cart_hash"], "merchant_id": k.c.cfg.merchant_id}
+
+
+@app.get("/api/{merchant}/wallet/{customer}")
+def wallet_state(merchant: str, customer: str):
+    w = kit(merchant).c.wallet
+    return {"merchant_id": kit(merchant).c.cfg.merchant_id, "enrolled": w.enrolled(customer),
+            "keys": w.keys(customer, active_only=False), "mandates": w.mandates(customer)}
+
+
+@app.post("/api/{merchant}/wallet/enroll")
+async def wallet_enroll(merchant: str, req: Request):
+    _rate_limit(req)
+    b = await req.json()
+    w = kit(merchant).c.wallet
+    return _wallet_call(lambda: w.enroll(str(b["customer"])[:64], str(b["public_key"]), str(b.get("label", "")),
+                                         b.get("cosign")))
+
+
+@app.post("/api/{merchant}/wallet/mandates")
+async def wallet_mandate(merchant: str, req: Request):
+    b = await req.json()
+    w = kit(merchant).c.wallet
+    return _wallet_call(lambda: w.submit_mandate(str(b["customer"])[:64], str(b["kid"]), dict(b["mandate"]),
+                                                 str(b["sig"])))
+
+
+@app.post("/api/{merchant}/wallet/confirm")
+async def wallet_confirm(merchant: str, req: Request):
+    b = await req.json()
+    k = kit(merchant)
+    out = _wallet_call(lambda: k.c.wallet.confirm_order(str(b["customer"])[:64], str(b["kid"]),
+                                                        str(b["order_id"]), str(b["sig"])))
+    return {**out, "checkout": k.c.complete_checkout(str(b["order_id"])).as_dict()}
+
+
+@app.post("/api/{merchant}/wallet/revoke")
+async def wallet_revoke(merchant: str, req: Request):
+    b = await req.json()
+    w = kit(merchant).c.wallet
+    return _wallet_call(lambda: w.revoke(str(b["customer"])[:64], str(b["kid"]), str(b["target"]), str(b["sig"])))
 
 
 # --- marketplace payouts (#9) ------------------------------------------------------
