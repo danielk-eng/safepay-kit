@@ -168,7 +168,7 @@ class AcpService:
                                        mandate_id=body.get("mandate_id") or self.mandate_id,
                                        quote=body.get("quote"), quote_buyer=agent)
         except CheckoutError as e:
-            raise AcpError(400, "invalid_items", str(e))
+            raise AcpError(400, "invalid_items", str(e)) from None
         o = self.c.store.get_order(r.data["order"]["order_id"])
         if email and not (o.get("extra") or {}).get("email"):
             o = self.c.store.update_order(o["order_id"], extra={**(o.get("extra") or {}), "email": email})
@@ -188,7 +188,7 @@ class AcpService:
             try:
                 self.c.update_cart(o["order_id"], self._items(body["items"]))
             except CheckoutError as e:
-                raise AcpError(409, "invalid_state", str(e))
+                raise AcpError(409, "invalid_state", str(e)) from None
         email = ((body.get("buyer") or {}).get("email"))
         if email:
             o = self.c.store.get_order(o["order_id"])
@@ -253,7 +253,7 @@ def negotiate(commerce, agent: str, body: dict) -> dict:
     try:
         r = Negotiator(commerce).negotiate(agent, items, offer, body.get("negotiation_id"))
     except CheckoutError as e:
-        raise AcpError(400, "invalid_request", str(e))
+        raise AcpError(400, "invalid_request", str(e)) from None
     commerce.store.audit("acp", "negotiation.round", {"agent": agent, "negotiation_id": r.get("negotiation_id"),
                                                        "status": r.get("status")})
     return r

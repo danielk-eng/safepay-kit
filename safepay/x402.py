@@ -85,7 +85,7 @@ def register_agent(com: Commerce, kid: str, pub: str, actor: str = "owner") -> d
     try:
         Ed25519PublicKey.from_public_bytes(_b64d(pub))
     except Exception:
-        raise ValueError("pub: нужен публичный ключ Ed25519 (32 байта, base64url)")
+        raise ValueError("pub: нужен публичный ключ Ed25519 (32 байта, base64url)") from None
     existing = agent_keys(com).get(kid)
     if existing and existing != pub:
         raise ValueError("этот key id уже занят другим ключом")

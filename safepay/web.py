@@ -172,7 +172,7 @@ async def price_preview(merchant: str, req: Request):
     try:
         cart, total = k.c._build_cart(list(b.get("items") or [])[:20], str(b.get("customer") or "")[:64] or None)
     except Exception as e:
-        raise HTTPException(400, str(e)[:200])
+        raise HTTPException(400, str(e)[:200]) from None
     return {"cart": cart, "total": f"{total:.2f}"}
 
 
@@ -193,13 +193,13 @@ async def profile_set(merchant: str, customer: str, req: Request):
         try:
             _dt.date(2000, int(bd[:2]), int(bd[3:]))
         except Exception:
-            raise HTTPException(400, "birthday must be MM-DD")
+            raise HTTPException(400, "birthday must be MM-DD") from None
         prof["birthday"] = bd
     if b.get("pass_until"):
         try:
             prof["pass_until"] = _dt.date.fromisoformat(str(b["pass_until"])).isoformat()
         except ValueError:
-            raise HTTPException(400, "pass_until must be YYYY-MM-DD")
+            raise HTTPException(400, "pass_until must be YYYY-MM-DD") from None
     if b.get("visited") is not None:
         prof["visited"] = bool(b["visited"])
     k = kit(merchant)
@@ -222,7 +222,7 @@ async def lms_set(merchant: str, order_id: str, req: Request):
         p = float(b["progress_pct"])
         assert 0 <= p <= 100
     except Exception:
-        raise HTTPException(400, "progress_pct 0..100 required")
+        raise HTTPException(400, "progress_pct 0..100 required") from None
     facts = {"progress_pct": p}
     if b.get("paid_days_ago") is not None and os.environ.get("SAFEPAY_PUBLIC_DEMO") == "1":
         d = max(0, min(400, int(b["paid_days_ago"])))
@@ -276,7 +276,7 @@ def _api_agent(req: Request, k, raw: bytes) -> str:
     try:
         who = authenticate(k.c, req.method, req.url.path, req.headers, raw)
     except AcpError as e:
-        raise HTTPException(e.status, e.message)
+        raise HTTPException(e.status, e.message) from None
     if who == "anon":
         if not public_demo():
             raise HTTPException(401, "agent signature (X-Agent-*) or bearer token required")
@@ -296,14 +296,14 @@ async def api_checkout(merchant: str, req: Request):
         b = json.loads(raw or b"{}")
         items = b["items"]
     except (json.JSONDecodeError, KeyError, TypeError):
-        raise HTTPException(400, "body must be JSON with items")
+        raise HTTPException(400, "body must be JSON with items") from None
     cust = f"{agent}:{str(b.get('customer') or 'guest')[:40]}"
     idem = f"{agent}:{b['idempotency_key']}"[:120] if b.get("idempotency_key") else None
     from .commerce import CheckoutError
     try:
         r = k.c.create_checkout(cust, items, idem, k.mandate_id)
     except CheckoutError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
     return {**r.as_dict(), "mode": "public_demo" if agent == "demo" else "agent"}
 
 
@@ -463,7 +463,7 @@ async def refund_request(merchant: str, req: Request):
     try:
         b = json.loads(raw or b"{}")
     except json.JSONDecodeError:
-        raise HTTPException(400, "body must be JSON")
+        raise HTTPException(400, "body must be JSON") from None
     if not b.get("customer"):
         raise HTTPException(400, "customer required")
     cust = f"{agent}:{str(b['customer'])[:40]}"
@@ -641,7 +641,7 @@ def analytics_run(merchant: str, name: str, req: Request):
     try:
         return kit(merchant).analytics.run(name, dict(req.query_params))
     except ValueError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(404, str(e)) from None
 
 
 @app.post("/api/{merchant}/analytics/ask")
@@ -663,9 +663,9 @@ def _wallet_call(fn):
     try:
         return fn()
     except WalletError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
     except (KeyError, TypeError) as e:
-        raise HTTPException(400, f"missing field: {e}")
+        raise HTTPException(400, f"missing field: {e}") from None
 
 
 @app.get("/api/{merchant}/orders/{order_id}")
@@ -759,7 +759,7 @@ async def disputes_open(merchant: str, req: Request):
         return kit(merchant).disputes.open(str(b.get("order_id", "")), str(b.get("reason", "other")),
                                            source=owner, note=str(b.get("note", "")))
     except ValueError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(404, str(e)) from None
 
 
 @app.post("/api/{merchant}/sandbox/dispute")
@@ -770,7 +770,7 @@ async def sandbox_dispute(merchant: str, req: Request):
         return kit(merchant).disputes.open(str(b.get("order_id", "")), str(b.get("reason", "fraud")),
                                            source="bank", note="sandbox chargeback event")
     except ValueError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(404, str(e)) from None
 
 
 @app.post("/api/{merchant}/disputes/{case_id}/respond")
@@ -783,7 +783,7 @@ async def disputes_respond(merchant: str, case_id: str, req: Request):
     try:
         return kit(merchant).disputes.respond(case_id)
     except ValueError as e:
-        raise HTTPException(404, str(e))
+        raise HTTPException(404, str(e)) from None
 
 
 @app.get("/api/{merchant}/disputes/{case_id}/export")
@@ -1165,7 +1165,7 @@ async def usage_record(merchant: str, req: Request):
                                                 int(body.get("units", 1)), str(body.get("event_id", "")),
                                                 str(body.get("note", "")))
     except (CheckoutError, ValueError) as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
 
 
 @app.post("/api/{merchant}/usage/{customer}/close")
@@ -1179,7 +1179,7 @@ async def usage_close(merchant: str, customer: str, req: Request):
     try:
         return Metering(k.c).close(customer, str(body.get("meter", "")), k.mandate_id, actor="owner").as_dict()
     except CheckoutError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
 
 
 @app.get("/api/{merchant}/agents")
@@ -1200,7 +1200,7 @@ async def agent_register(merchant: str, req: Request):
     try:
         return register_agent(kit(merchant).c, str(body.get("kid", "")), str(body.get("pub", "")))
     except ValueError as e:
-        raise HTTPException(400, str(e))
+        raise HTTPException(400, str(e)) from None
 
 
 @app.post("/api/{merchant}/agents/{fp}/block")
@@ -1219,7 +1219,7 @@ def _qr_response(order):
     try:
         url = payable(order)
     except QRRefused as e:
-        raise HTTPException(e.status, e.why)
+        raise HTTPException(e.status, e.why) from None
     return Response(svg(url), media_type="image/svg+xml", headers={"cache-control": "no-store"})
 
 

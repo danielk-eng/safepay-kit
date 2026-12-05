@@ -105,7 +105,7 @@ class Negotiator:
         try:
             want = Decimal(str(offer)).quantize(CENT) if offer is not None else None
         except Exception:
-            raise CheckoutError("предложение должно быть суммой в рублях")
+            raise CheckoutError("предложение должно быть суммой в рублях") from None
         lst, floor, pct = t["list_total"], t["floor"], t["allowed_pct"]
         rnd = len(sess["rounds"]) + 1
         why = [f"по каталогу {_m(lst)} ₽", f"скидочных позиций {t['discountable_qty']} шт. → политика владельца "

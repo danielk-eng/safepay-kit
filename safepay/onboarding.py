@@ -42,7 +42,7 @@ def _money(v, field: str, lo: str = "1", hi: str = "1000000") -> str:
     try:
         d = Decimal(str(v)).quantize(Decimal("0.01"))
     except (InvalidOperation, ValueError):
-        raise OnboardingError(f"{field}: не число")
+        raise OnboardingError(f"{field}: не число") from None
     if not Decimal(lo) <= d <= Decimal(hi):
         raise OnboardingError(f"{field}: вне диапазона {lo}…{hi}")
     return str(d)
@@ -102,7 +102,7 @@ def normalise(d: dict, *, sandbox: bool) -> dict:
     try:
         config_from_dict(d)          # the same loader the runtime uses
     except Exception as e:
-        raise OnboardingError(f"конфиг не загружается: {e}")
+        raise OnboardingError(f"конфиг не загружается: {e}") from None
     return d
 
 
@@ -139,7 +139,7 @@ def parse_config(body: dict) -> dict:
         try:
             d = yaml.safe_load(body["yaml"][:50000])
         except yaml.YAMLError as e:
-            raise OnboardingError(f"YAML не читается: {str(e)[:120]}")
+            raise OnboardingError(f"YAML не читается: {str(e)[:120]}") from None
         if not isinstance(d, dict):
             raise OnboardingError("YAML должен описывать объект")
         return d
@@ -148,7 +148,7 @@ def parse_config(body: dict) -> dict:
 
 _TRANSLIT = dict(zip("абвгдеёжзийклмнопрстуфхцчшщъыьэюя",
                      ["a", "b", "v", "g", "d", "e", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s",
-                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"]))
+                      "t", "u", "f", "h", "ts", "ch", "sh", "sch", "", "y", "", "e", "yu", "ya"], strict=True))
 
 
 def _slug(text: str) -> str:

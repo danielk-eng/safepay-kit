@@ -42,7 +42,7 @@ def test_params_are_validated_and_unknown_dropped(env):
     assert r["days"] == 365 and r["group_by"] == "day"
     try:
         a.run("raw_sql", {})
-        assert False
+        raise AssertionError("expected the call to raise")
     except ValueError:
         pass
 

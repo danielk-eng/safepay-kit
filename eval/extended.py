@@ -266,7 +266,7 @@ def analytics_quality(llm=None) -> dict:
     cfg, com, store, m = _env()
     com.risk.enabled = False
     rnd = random.Random(2)
-    for i in range(40):
+    for _ in range(40):
         sku = rnd.choice(["single", "trial", "pass8", "private"])
         cust = rnd.choice(["anna", "olga", "bob", "x402:agent", "mcp-1"])
         oid = com.create_checkout(cust, [{"sku": sku}], mandate_id=m["id"]).data["order"]["order_id"]
@@ -311,14 +311,13 @@ def subscription_retries(n: int = 1000, seed: int = 9) -> dict:
     0.15 otherwise; other soft p=0.45; hard never succeeds; failed charges on hard declines are 'wasted';
     first decline day is uniform over days 1-28 of a month."""
     from safepay.subscriptions import plan_retry
-    rnd = random.Random(seed)
     def payday_window(t):
         return any(0 <= (t.day - p) <= 2 for p in (5, 20))
     res = {}
     for policy in ("naive", "smart"):
         recovered = wasted = attempts = 0
         r2 = random.Random(seed)
-        for i in range(n):
+        for _ in range(n):
             x = r2.random()
             reason = "insufficient_funds" if x < 0.45 else ("issuer_unavailable" if x < 0.80 else "card_expired")
             t = dt.datetime(2026, 12, 1 + int(r2.random() * 28), 7, 0, tzinfo=UTC)
@@ -374,7 +373,7 @@ def security_checks() -> dict:
     out = {}
     # stale approvals never issue the edited cart
     issued = 0
-    for i in range(20):
+    for _ in range(20):
         cfg, com, store, m = _env()
         com.risk.enabled = False
         small = new_open_mandate(com.signer, cfg.merchant_id, budget=Decimal("50000"), max_per_order=Decimal("1000"))

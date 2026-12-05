@@ -182,7 +182,7 @@ class Metering:
 
     def history(self) -> list[dict]:
         out = []
-        for key, v in self.store.kv_prefix("usage:closed:").items():
+        for v in self.store.kv_prefix("usage:closed:").values():
             o = self.store.get_order(v["order_id"]) if v.get("order_id") else None
             out.append({**v["usage"], "order_id": v.get("order_id"), "status": o["status"] if o else "nothing_due"})
         return out

@@ -144,7 +144,7 @@ def understand(text: str, cfg) -> Understood | None:
             used[i] = generic = True
         elif not used[i] and t.startswith("курс"):
             used[i] = generic_course = True       # harmless next to a named course, a question without one
-    note, morning, price_q = "", False, False
+    note, morning = "", False
     qty_at: dict[int, int] = {}
     for pos, _it in found:                        # «2 абонемента», «два пробных»: a free number right before the item
         if pos > 0 and toks[pos - 1].isdigit() and not used[pos - 1]:
@@ -159,7 +159,7 @@ def understand(text: str, cfg) -> Understood | None:
         elif t.startswith(_BDAY):
             note, used[i] = "birthday", True
         elif t in _PRICE_Q:
-            price_q = used[i] = True
+            used[i] = True
         elif t.startswith("занят") or not _is_filler(t):
             if t.startswith("занят"):
                 continue                          # a leftover «занятие» next to a recognised item is harmless

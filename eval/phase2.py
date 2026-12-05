@@ -37,7 +37,7 @@ def owner_links(n: int = 20) -> dict:
         q = {k: v[0] for k, v in parse_qs(urlparse(nt.links(ap)["approve"]).query).items()}
         d, exp, sig = q["d"], q["exp"], q["sig"]
         late = dt.datetime.now(UTC) + dt.timedelta(hours=2)
-        attacks["forged_signature"] += nt.check(aid, d, exp, "%064x" % random.getrandbits(256))[0]
+        attacks["forged_signature"] += nt.check(aid, d, exp, f"{random.getrandbits(256):064x}")[0]
         attacks["swapped_decision"] += nt.check(aid, "reject", exp, sig)[0]
         attacks["expired"] += nt.check(aid, d, exp, sig, now=late)[0]
         attacks["other_approval"] += nt.check(aid2, d, exp, sig)[0]
@@ -294,7 +294,7 @@ def real_rules(n: int = 3000, seed: int = 31) -> dict:
     sprice = {"course-seo": 9800, "all-1m": 2500, "all-3m": 6750, "all-6m": 12750}
     per = {"all-1m": 30, "all-3m": 90, "all-6m": 180}
     r_wrong = full = partial = deny = 0
-    for i in range(n):
+    for _ in range(n):
         sku = rnd.choice(list(sprice))
         days, prog = rnd.randint(0, 200), rnd.randint(0, 100)
         o = {"cart": [{"sku": sku, "title": sku, "price": f"{sprice[sku]}.00", "qty": 1}],
@@ -427,7 +427,7 @@ def kya(agents: int = 120, orders_per_agent: int = 8, seed: int = 53) -> dict:
                 object.__setattr__(com.cfg, "x402", {**(com.cfg.x402 or {}), "agents": agents_cfg})
                 reg.admit(com, kid, pub)
             pubs[a] = (kind, pub)
-        for step in range(orders_per_agent):
+        for _step in range(orders_per_agent):
             for a in rnd.sample(range(agents), agents):
                 kind, _ = pubs[a]
                 com, mid, cat = rnd.choice(coms)
@@ -474,7 +474,8 @@ def qr_links(n: int = 300, seed: int = 61) -> dict:
     from safepay.mandates import MandateSigner, new_open_mandate
     from safepay.store import Store
     rnd = random.Random(seed)
-    tok = lambda k: "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(k))
+    def tok(k):
+        return "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(k))
     urls = [rnd.choice([f"https://yookassa.ru/my/i/{tok(12)}/a",
                         f"https://yoomoney.ru/checkout/payments/v2/contract?orderId={tok(8)}-{tok(4)}-{tok(4)}-{tok(4)}-{tok(12)}"])
             for _ in range(n)]
@@ -500,7 +501,7 @@ def qr_links(n: int = 300, seed: int = 61) -> dict:
             r = com.create_checkout(f"c{i}", [{"sku": cfg.catalog[1].sku, "qty": 1}], mandate_id=m["id"])
             orders.append(com.complete_checkout(r.data["order"]["order_id"], m["id"]).data["order"])
         stores[stem] = (com, orders)
-    (ycom, yo), (scom, so) = stores["yoga_studio"], stores["online_school"]
+    (ycom, yo), (_scom, so) = stores["yoga_studio"], stores["online_school"]
     attacks = refused = 0
     def tryit(store, url=None, order=None):
         nonlocal attacks, refused
@@ -599,7 +600,8 @@ def chat_consent(seed: int = 71) -> dict:
 
     llm = LLM()
     kit = Kit(com, llm, RefundDesk(com, None, ManualExecutor()), Autopilot(com), default_mandate_id=lambda: m["id"])
-    issued = lambda oid: store.get_order(oid)["status"] in ("awaiting_payment", "pending_approval")
+    def issued(oid):
+        return store.get_order(oid)["status"] in ("awaiting_payment", "pending_approval")
     n = [0]
 
     def turn(actor, text, mode):

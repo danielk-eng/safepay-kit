@@ -1,25 +1,25 @@
 """Build a merchant runtime from environment + merchant YAML."""
 from __future__ import annotations
 
-import os  # noqa: F401
+import os
 from decimal import Decimal
 
 from .agent import Kit
+from .approvals import ApprovalGateway, default_executor
 from .autopilot import Autopilot
 from .commerce import Commerce
 from .config import MerchantConfig, load_config
+from .events import EventGateway
 from .fake_mcp import FakeYooKassaMCP
 from .llm import LLM, provider_config
-
-
-def _llm_configured() -> bool:
-    return provider_config()["configured"]
-from .approvals import ApprovalGateway, default_executor
-from .events import EventGateway
 from .mandates import MandateSigner, budget_state, check_open_mandate, new_open_mandate
 from .mcp_client import YooKassaMCP
 from .refunds import RefundDesk, llm_triage
 from .store import Store, store_for
+
+
+def _llm_configured() -> bool:
+    return provider_config()["configured"]
 
 
 def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigner) -> str | None:

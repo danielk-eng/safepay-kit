@@ -18,4 +18,7 @@ extend-exclude = [".venv", "tests/js"]
 
 [tool.ruff.lint]
 select = ["E4", "E7", "E9", "F", "B", "UP", "W"]
-ignore = ["E701", "E702", "E741", "B008"]    # one-line `if x: return` / `a; b` are used on purpose in short guards
+ignore = ["E701", "E702", "E741", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"eval/*" = ["B023"]      # closures are called inside the same loop iteration    # one-line `if x: return` / `a; b` are used on purpose in short guards

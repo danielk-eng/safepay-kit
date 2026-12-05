@@ -79,7 +79,7 @@ class Wallet:
         try:
             Ed25519PublicKey.from_public_bytes(_b64d(key["public_key"])).verify(_b64d(sig), canonical(payload))
         except (InvalidSignature, ValueError):
-            raise WalletError("подпись не прошла проверку")
+            raise WalletError("подпись не прошла проверку") from None
         return key
 
     def enroll(self, customer: str, public_key: str, label: str = "", cosign: dict | None = None) -> dict:
@@ -87,7 +87,7 @@ class Wallet:
             raw = _b64d(public_key)
             Ed25519PublicKey.from_public_bytes(raw)
         except Exception:
-            raise WalletError("нужен публичный ключ Ed25519 (32 байта, base64url)")
+            raise WalletError("нужен публичный ключ Ed25519 (32 байта, base64url)") from None
         existing = self.keys(customer)
         kid = "wk_" + uuid.uuid5(uuid.NAMESPACE_OID, public_key).hex[:10]
         if kid in existing:
@@ -111,7 +111,7 @@ class Wallet:
             Decimal(str(m["max_amount"]))
             exp, iat = _ts(m["exp"]), _ts(m["iat"])
         except Exception:
-            raise WalletError("нужны max_amount, iat и exp")
+            raise WalletError("нужны max_amount, iat и exp") from None
         now = self.now()
         if iat > now + dt.timedelta(minutes=5) or exp <= now or exp - iat > dt.timedelta(days=31):
             raise WalletError("срок мандата некорректен (не больше 31 дня)")
