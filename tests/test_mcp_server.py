@@ -71,3 +71,14 @@ def test_prompts_and_role_scoped_resources():
     assert '"budget"' in r["text"]
     t = rpc("resources/templates/list").json()["result"]["resourceTemplates"]
     assert t[0]["uriTemplate"].endswith("/orders/{order_id}")
+
+
+def test_subscription_annotations_say_consent_before_payment():
+    from safepay.agent import TOOL_ANNOTATIONS
+    assert TOOL_ANNOTATIONS["subscribe"]["guard"] == "explicit payer consent before any payment; store rule per charge"
+    assert "consent" in TOOL_ANNOTATIONS["run_billing"]["guard"]
+    owner = {t["name"]: t for t in rpc("tools/list", tok="owner-tok").json()["result"]["tools"]}
+    cust = {t["name"]: t for t in rpc("tools/list").json()["result"]["tools"]}
+    blob = str(owner) + str(cust)
+    assert "first payment = consent" not in blob
+    assert "explicit payer consent before any payment" in str(cust["subscribe"])
