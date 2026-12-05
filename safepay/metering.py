@@ -192,7 +192,9 @@ class Metering:
         for key in self.store.kv_prefix("usage:period:"):
             _, _, meter, customer = key.split(":", 3)
             if meter in self.meters():
-                cur.append(self.preview(customer, meter))
+                pv = self.preview(customer, meter)
+                if pv["used"]:
+                    cur.append(pv)
         hist = self.history()
         billed = sum((Decimal(h["amount"]) for h in hist if h.get("order_id")), Decimal(0))
         return {"meters": list(self.meters().values()), "open": cur, "closed": hist,

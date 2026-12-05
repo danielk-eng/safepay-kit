@@ -270,7 +270,7 @@ def check_open_mandate(signer: MandateSigner, mandate: dict | None, order: dict,
     others = [o for o in orders_under if o["order_id"] != order["order_id"]]
     b = budget_state(mandate, others)
     if amount > b.remaining:
-        reasons.append(f"бюджет мандата исчерпан: осталось {b.remaining}, нужно {amount}")
+        reasons.append(f"бюджет мандата исчерпан: осталось {max(b.remaining, type(b.remaining)(0)):.2f}, нужно {amount}")
     if b.invoices >= int(mandate.get("max_invoices", 100)):
         reasons.append("исчерпан лимит числа счетов по мандату")
     return MandateCheck(not reasons, reasons)
