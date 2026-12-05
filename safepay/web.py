@@ -236,6 +236,64 @@ async def webhook(merchant: str, req: Request):
         return JSONResponse({"accepted": False, "reason": type(e).__name__}, status_code=200)
 
 
+# --- open agentic checkout API (#6) ------------------------------------------------
+def _acp_response(req: Request, code: int, body: dict) -> JSONResponse:
+    from .acp import API_VERSION
+    h = {"API-Version": API_VERSION}
+    if req.headers.get("request-id"):
+        h["Request-Id"] = req.headers["request-id"][:128]
+    return JSONResponse(body, status_code=code, headers=h)
+
+
+async def _acp(req: Request, merchant: str, action, mutate: bool = True):
+    from .acp import AcpError, AcpService, authenticate, idempotent
+    k = kit(merchant)
+    raw = await req.body() if mutate else b""
+    try:
+        agent = authenticate(k.c, req.method, req.url.path, req.headers, raw)
+        body = json.loads(raw or b"{}") if mutate else {}
+        if not isinstance(body, dict):
+            raise AcpError(400, "invalid_body", "JSON object expected")
+        svc = AcpService(k.c, k.mandate_id)
+        if not mutate:
+            return _acp_response(req, 200, action(svc, agent, body))
+        code, out = idempotent(k.c.store, merchant, agent, req.headers.get("idempotency-key"), raw,
+                               lambda: action(svc, agent, body))
+        return _acp_response(req, code, out)
+    except AcpError as e:
+        return _acp_response(req, e.status, {"messages": [e.as_dict()]})
+    except json.JSONDecodeError:
+        return _acp_response(req, 400, {"messages": [{"type": "error", "code": "invalid_json",
+                                                      "message": "body is not JSON"}]})
+
+
+@app.post("/acp/v1/{merchant}/checkout_sessions", tags=["agentic checkout"])
+async def acp_create(merchant: str, req: Request):
+    """Create a checkout session: {"items": [{"id": "sku", "quantity": 1}], "buyer": {"email": ...}}"""
+    return await _acp(req, merchant, lambda s, a, b: s.create(a, b, req.headers.get("idempotency-key", "")))
+
+
+@app.get("/acp/v1/{merchant}/checkout_sessions/{session_id}", tags=["agentic checkout"])
+async def acp_get(merchant: str, session_id: str, req: Request):
+    return await _acp(req, merchant, lambda s, a, b: s.get(a, session_id), mutate=False)
+
+
+@app.post("/acp/v1/{merchant}/checkout_sessions/{session_id}", tags=["agentic checkout"])
+async def acp_update(merchant: str, session_id: str, req: Request):
+    return await _acp(req, merchant, lambda s, a, b: s.update(a, session_id, b))
+
+
+@app.post("/acp/v1/{merchant}/checkout_sessions/{session_id}/complete", tags=["agentic checkout"])
+async def acp_complete(merchant: str, session_id: str, req: Request):
+    """Issue the payment object: {"payment_data": {"method": "invoice"|"card"}, "buyer": {"email": ...}}"""
+    return await _acp(req, merchant, lambda s, a, b: s.complete(a, session_id, b))
+
+
+@app.post("/acp/v1/{merchant}/checkout_sessions/{session_id}/cancel", tags=["agentic checkout"])
+async def acp_cancel(merchant: str, session_id: str, req: Request):
+    return await _acp(req, merchant, lambda s, a, b: s.cancel(a, session_id))
+
+
 @app.get("/api/{merchant}/risk")
 def risk_overview(merchant: str):
     from .agent import risk_state
