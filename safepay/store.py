@@ -1,20 +1,25 @@
-"""SQLite state: orders, owner approvals and a hash-chained audit log."""
+"""Durable state: checkouts, intents, events, ledger, mandates, approvals, audit.
+
+SQLite (local, tests) or Postgres (production) through safepay.db.DB.
+"""
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
 import json
-import sqlite3
-import threading
+import os
 import uuid
+from decimal import Decimal
 from typing import Any
+
+from .db import DB
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
   order_id TEXT PRIMARY KEY,
   intent_key TEXT UNIQUE,
   customer TEXT NOT NULL,
-  cart TEXT NOT NULL,              -- canonical JSON [{sku,title,price,qty}]
+  cart TEXT NOT NULL,
   cart_hash TEXT NOT NULL,
   amount TEXT NOT NULL,
   currency TEXT NOT NULL,
@@ -22,24 +27,76 @@ CREATE TABLE IF NOT EXISTS orders (
   payment_id TEXT,
   url TEXT,
   mandate_id TEXT,
-  status TEXT NOT NULL,            -- open | needs_approval | creating | uncertain | pending | paid | expired | failed | refunded
+  status TEXT NOT NULL,
   expires_at TEXT,
   reminders_sent INTEGER NOT NULL DEFAULT 0,
+  version INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS intents (
+  key TEXT PRIMARY KEY,
+  order_id TEXT NOT NULL,
+  op TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  state TEXT NOT NULL,
+  yk_object_id TEXT,
+  response TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source TEXT NOT NULL,
+  object_type TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  order_id TEXT,
+  payload TEXT NOT NULL,
+  sig TEXT NOT NULL,
+  received_at TEXT NOT NULL,
+  UNIQUE (object_id, status)
+);
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL,
+  mandate_id TEXT,
+  type TEXT NOT NULL,
+  amount TEXT NOT NULL,
+  ref TEXT,
+  ts TEXT NOT NULL,
+  UNIQUE (order_id, type, ref)
+);
 CREATE TABLE IF NOT EXISTS approvals (
   approval_id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,               -- refund | checkout (outside mandate)
+  kind TEXT NOT NULL,
   order_id TEXT NOT NULL,
   amount TEXT NOT NULL,
   reason TEXT NOT NULL,
-  recommendation TEXT NOT NULL,     -- approve | deny | partial
+  recommendation TEXT NOT NULL,
   rationale TEXT NOT NULL,
-  status TEXT NOT NULL,             -- pending | approved | rejected | executed | waiting_manual | failed
+  status TEXT NOT NULL,
+  requested_by TEXT,
   decided_by TEXT,
   created_at TEXT NOT NULL,
   decided_at TEXT
+);
+CREATE TABLE IF NOT EXISTS mandates (
+  mandate_id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  parent_id TEXT,
+  body TEXT NOT NULL,
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idempotency (
+  key TEXT PRIMARY KEY,
+  result TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS nonces (
+  key TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS audit (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -50,26 +107,15 @@ CREATE TABLE IF NOT EXISTS audit (
   prev_hash TEXT NOT NULL,
   hash TEXT NOT NULL
 );
-CREATE TABLE IF NOT EXISTS mandates (
-  mandate_id TEXT PRIMARY KEY,
-  body TEXT NOT NULL,              -- signed JSON (see mandates.py)
-  revoked INTEGER NOT NULL DEFAULT 0,
-  created_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS idempotency (
-  key TEXT PRIMARY KEY,
-  result TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
   customer TEXT NOT NULL,
   text TEXT NOT NULL
-);
+)
 """
 
-SECRET_KEYS = {"authorization", "token", "secret", "password", "api_key"}
+SECRET_KEYS = {"authorization", "token", "secret", "password", "api_key", "sig", "private_key"}
 
 
 def now_iso() -> str:
@@ -84,32 +130,30 @@ def _scrub(obj: Any) -> Any:
     return obj
 
 
-class Store:
-    def __init__(self, path: str = ":memory:"):
-        self._db = sqlite3.connect(path, check_same_thread=False)
-        self._db.row_factory = sqlite3.Row
-        self._lock = threading.RLock()
-        with self._lock:
-            self._db.executescript(SCHEMA)
+def _j(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, default=str)
 
-    # --- orders -------------------------------------------------------
+
+class Store:
+    def __init__(self, path: str = ":memory:", namespace: str = "default"):
+        self.db = DB(path, namespace)
+        self.db.script(SCHEMA)
+
+    # --- checkouts ------------------------------------------------------
     def create_order(self, intent_key: str, customer: str, cart: list[dict], cart_hash: str,
                      amount: str, currency: str, mandate_id: str | None = None,
-                     status: str = "open") -> tuple[dict, bool]:
-        """Insert a new checkout or return the existing one for this intent. (order, created?)"""
-        with self._lock:
-            row = self._db.execute("SELECT * FROM orders WHERE intent_key=?", (intent_key,)).fetchone()
-            if row:
-                return self._order(row), False
-            oid = "SP-" + uuid.uuid4().hex[:6].upper()
-            ts = now_iso()
-            self._db.execute(
-                "INSERT INTO orders(order_id,intent_key,customer,cart,cart_hash,amount,currency,mandate_id,"
-                "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (oid, intent_key, customer, json.dumps(cart, ensure_ascii=False, sort_keys=True), cart_hash,
-                 amount, currency, mandate_id, status, ts, ts))
-            self._db.commit()
+                     status: str = "ready_for_payment") -> tuple[dict, bool]:
+        """Insert a checkout or return the existing one for this intent key. (order, created?)"""
+        oid = "SP-" + uuid.uuid4().hex[:6].upper()
+        ts = now_iso()
+        n = self.db.execute(
+            "INSERT OR IGNORE INTO orders(order_id,intent_key,customer,cart,cart_hash,amount,currency,mandate_id,"
+            "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (oid, intent_key, customer, _j(cart), cart_hash, amount, currency, mandate_id, status, ts, ts))
+        if n == 1:
             return self.get_order(oid), True
+        row = self.db.one("SELECT * FROM orders WHERE intent_key=?", (intent_key,))
+        return self._order(row), False
 
     @staticmethod
     def _order(row) -> dict:
@@ -118,15 +162,26 @@ class Store:
         return d
 
     def update_order(self, order_id: str, **fields) -> dict:
-        with self._lock:
-            fields["updated_at"] = now_iso()
-            cols = ", ".join(f"{k}=?" for k in fields)
-            self._db.execute(f"UPDATE orders SET {cols} WHERE order_id=?", (*fields.values(), order_id))
-            self._db.commit()
-            return self.get_order(order_id)
+        fields["updated_at"] = now_iso()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        self.db.execute(f"UPDATE orders SET {cols}, version=version+1 WHERE order_id=?", (*fields.values(), order_id))
+        return self.get_order(order_id)
+
+    def cas_status(self, order_id: str, expected: str, new: str, **fields) -> bool:
+        """Compare-and-set status transition; False if another worker moved it first."""
+        fields["status"] = new
+        fields["updated_at"] = now_iso()
+        cols = ", ".join(f"{k}=?" for k in fields)
+        n = self.db.execute(f"UPDATE orders SET {cols}, version=version+1 WHERE order_id=? AND status=?",
+                            (*fields.values(), order_id, expected))
+        return n == 1
 
     def get_order(self, order_id: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+        row = self.db.one("SELECT * FROM orders WHERE order_id=?", (order_id,))
+        return self._order(row) if row else None
+
+    def order_by_invoice(self, invoice_id: str) -> dict | None:
+        row = self.db.one("SELECT * FROM orders WHERE invoice_id=?", (invoice_id,))
         return self._order(row) if row else None
 
     def orders(self, status: str | None = None, customer: str | None = None) -> list[dict]:
@@ -137,116 +192,171 @@ class Store:
         if customer:
             q += " AND customer=?"
             args.append(customer)
-        return [self._order(r) for r in self._db.execute(q + " ORDER BY created_at", args)]
+        return [self._order(r) for r in self.db.all(q + " ORDER BY created_at", args)]
 
     def orders_by_mandate(self, mandate_id: str) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM orders WHERE mandate_id=?", (mandate_id,))
-        return [self._order(r) for r in rows]
+        return [self._order(r) for r in self.db.all("SELECT * FROM orders WHERE mandate_id=?", (mandate_id,))]
 
-    # --- mandates -----------------------------------------------------
+    # --- intents (G3) ---------------------------------------------------
+    def claim_intent(self, key: str, order_id: str, op: str, request_hash: str) -> tuple[dict, bool]:
+        ts = now_iso()
+        n = self.db.execute("INSERT OR IGNORE INTO intents(key,order_id,op,request_hash,state,created_at,updated_at)"
+                            " VALUES(?,?,?,?,?,?,?)", (key, order_id, op, request_hash, "started", ts, ts))
+        return self.get_intent(key), n == 1
+
+    def finish_intent(self, key: str, state: str, yk_object_id: str | None = None, response: dict | None = None):
+        self.db.execute("UPDATE intents SET state=?, yk_object_id=COALESCE(?,yk_object_id), response=?, updated_at=?"
+                        " WHERE key=?", (state, yk_object_id, _j(response) if response is not None else None,
+                                         now_iso(), key))
+
+    def get_intent(self, key: str) -> dict | None:
+        return self.db.one("SELECT * FROM intents WHERE key=?", (key,))
+
+    def intents(self, order_id: str | None = None) -> list[dict]:
+        if order_id:
+            return self.db.all("SELECT * FROM intents WHERE order_id=? ORDER BY created_at", (order_id,))
+        return self.db.all("SELECT * FROM intents ORDER BY created_at")
+
+    # --- events (G5) ----------------------------------------------------
+    def add_event(self, source: str, object_type: str, object_id: str, status: str, order_id: str | None,
+                  payload: dict, sig: str) -> bool:
+        n = self.db.execute("INSERT OR IGNORE INTO events(source,object_type,object_id,status,order_id,payload,sig,"
+                            "received_at) VALUES(?,?,?,?,?,?,?,?)",
+                            (source, object_type, object_id, status, order_id, _j(payload), sig, now_iso()))
+        return n == 1
+
+    def events(self, limit: int = 100) -> list[dict]:
+        return self.db.all("SELECT * FROM events ORDER BY id DESC LIMIT ?", (limit,))
+
+    # --- ledger (G2/G8) ---------------------------------------------------
+    def post(self, order_id: str, type_: str, amount: str, mandate_id: str | None = None, ref: str = "") -> bool:
+        n = self.db.execute("INSERT OR IGNORE INTO ledger(order_id,mandate_id,type,amount,ref,ts) VALUES(?,?,?,?,?,?)",
+                            (order_id, mandate_id, type_, amount, ref, now_iso()))
+        return n == 1
+
+    def ledger(self, mandate_id: str | None = None, order_id: str | None = None) -> list[dict]:
+        q, a = "SELECT * FROM ledger WHERE 1=1", []
+        if mandate_id:
+            q += " AND mandate_id=?"
+            a.append(mandate_id)
+        if order_id:
+            q += " AND order_id=?"
+            a.append(order_id)
+        return self.db.all(q + " ORDER BY id", a)
+
+    def balances(self, mandate_id: str) -> dict[str, Decimal]:
+        s: dict[str, Decimal] = {}
+        for e in self.ledger(mandate_id=mandate_id):
+            s[e["type"]] = s.get(e["type"], Decimal(0)) + Decimal(e["amount"])
+        return s
+
+    # --- approvals (G6) ---------------------------------------------------
+    def add_approval(self, kind: str, order_id: str, amount: str, reason: str, recommendation: str,
+                     rationale: str, requested_by: str = "agent") -> dict:
+        aid = "AP-" + uuid.uuid4().hex[:6].upper()
+        self.db.execute("INSERT INTO approvals(approval_id,kind,order_id,amount,reason,recommendation,rationale,status,"
+                        "requested_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        (aid, kind, order_id, amount, reason, recommendation, rationale, "pending", requested_by,
+                         now_iso()))
+        return self.get_approval(aid)
+
+    def get_approval(self, aid: str) -> dict | None:
+        return self.db.one("SELECT * FROM approvals WHERE approval_id=?", (aid,))
+
+    def approvals(self, status: str | None = None) -> list[dict]:
+        if status:
+            return self.db.all("SELECT * FROM approvals WHERE status=? ORDER BY created_at", (status,))
+        return self.db.all("SELECT * FROM approvals ORDER BY created_at")
+
+    def set_approval(self, aid: str, status: str, decided_by: str | None = None) -> dict:
+        self.db.execute("UPDATE approvals SET status=?, decided_by=COALESCE(?,decided_by), decided_at=? "
+                        "WHERE approval_id=?", (status, decided_by, now_iso(), aid))
+        return self.get_approval(aid)
+
+    def cas_approval(self, aid: str, expected: str, new: str, decided_by: str) -> bool:
+        n = self.db.execute("UPDATE approvals SET status=?, decided_by=?, decided_at=? WHERE approval_id=? AND status=?",
+                            (new, decided_by, now_iso(), aid, expected))
+        return n == 1
+
+    # --- mandates (G1) ----------------------------------------------------
     def save_mandate(self, mandate: dict) -> None:
-        with self._lock:
-            self._db.execute("INSERT OR REPLACE INTO mandates(mandate_id,body,revoked,created_at) VALUES(?,?,0,?)",
-                             (mandate["id"], json.dumps(mandate, ensure_ascii=False, sort_keys=True), now_iso()))
-            self._db.commit()
+        body = {k: v for k, v in mandate.items() if not k.startswith("_")}
+        kind = "cart" if "cart" in mandate.get("vct", "") or "checkout" in mandate.get("vct", "") else "intent"
+        if self.db.one("SELECT mandate_id FROM mandates WHERE mandate_id=?", (mandate["id"],)):
+            self.db.execute("UPDATE mandates SET body=? WHERE mandate_id=?", (_j(body), mandate["id"]))
+        else:
+            self.db.execute("INSERT INTO mandates(mandate_id,kind,parent_id,body,revoked,created_at) VALUES(?,?,?,?,0,?)",
+                            (mandate["id"], kind, mandate.get("intent_mandate_id"), _j(body), now_iso()))
 
-    def get_mandate(self, mandate_id: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM mandates WHERE mandate_id=?", (mandate_id,)).fetchone()
-        if not row:
-            return None
+    def _m(self, row) -> dict:
         m = json.loads(row["body"])
         m["_revoked"] = bool(row["revoked"])
         return m
 
-    def mandates(self) -> list[dict]:
-        out = []
-        for r in self._db.execute("SELECT * FROM mandates ORDER BY created_at"):
-            m = json.loads(r["body"])
-            m["_revoked"] = bool(r["revoked"])
-            out.append(m)
-        return out
+    def get_mandate(self, mandate_id: str) -> dict | None:
+        row = self.db.one("SELECT * FROM mandates WHERE mandate_id=?", (mandate_id,))
+        return self._m(row) if row else None
+
+    def mandates(self, kind: str = "intent") -> list[dict]:
+        return [self._m(r) for r in self.db.all("SELECT * FROM mandates WHERE kind=? ORDER BY created_at", (kind,))]
 
     def revoke_mandate(self, mandate_id: str) -> None:
-        with self._lock:
-            self._db.execute("UPDATE mandates SET revoked=1 WHERE mandate_id=?", (mandate_id,))
-            self._db.commit()
+        self.db.execute("UPDATE mandates SET revoked=1 WHERE mandate_id=?", (mandate_id,))
 
-    # --- idempotency --------------------------------------------------
+    # --- idempotency / nonces --------------------------------------------
     def idem_get(self, key: str) -> dict | None:
-        row = self._db.execute("SELECT result FROM idempotency WHERE key=?", (key,)).fetchone()
+        row = self.db.one("SELECT result FROM idempotency WHERE key=?", (key,))
         return json.loads(row["result"]) if row else None
 
     def idem_put(self, key: str, result: dict) -> None:
-        with self._lock:
-            self._db.execute("INSERT OR IGNORE INTO idempotency(key,result,created_at) VALUES(?,?,?)",
-                             (key, json.dumps(result, ensure_ascii=False, default=str), now_iso()))
-            self._db.commit()
+        self.db.execute("INSERT OR IGNORE INTO idempotency(key,result,created_at) VALUES(?,?,?)",
+                        (key, _j(result), now_iso()))
 
-    # --- approvals ----------------------------------------------------
-    def add_approval(self, kind: str, order_id: str, amount: str, reason: str,
-                     recommendation: str, rationale: str) -> dict:
-        with self._lock:
-            aid = "AP-" + uuid.uuid4().hex[:6].upper()
-            self._db.execute(
-                "INSERT INTO approvals(approval_id,kind,order_id,amount,reason,recommendation,rationale,status,created_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?)",
-                (aid, kind, order_id, amount, reason, recommendation, rationale, "pending", now_iso()))
-            self._db.commit()
-            return self.get_approval(aid)
+    def use_nonce(self, key: str) -> bool:
+        return self.db.execute("INSERT OR IGNORE INTO nonces(key,created_at) VALUES(?,?)", (key, now_iso())) == 1
 
-    def get_approval(self, aid: str) -> dict | None:
-        row = self._db.execute("SELECT * FROM approvals WHERE approval_id=?", (aid,)).fetchone()
-        return dict(row) if row else None
-
-    def approvals(self, status: str | None = None) -> list[dict]:
-        if status:
-            rows = self._db.execute("SELECT * FROM approvals WHERE status=? ORDER BY created_at", (status,))
-        else:
-            rows = self._db.execute("SELECT * FROM approvals ORDER BY created_at")
-        return [dict(r) for r in rows]
-
-    def set_approval(self, aid: str, status: str, decided_by: str | None = None) -> dict:
-        with self._lock:
-            self._db.execute("UPDATE approvals SET status=?, decided_by=COALESCE(?,decided_by), decided_at=? "
-                             "WHERE approval_id=?", (status, decided_by, now_iso(), aid))
-            self._db.commit()
-            return self.get_approval(aid)
-
-    # --- outbox (messages the agent sends on its own) -----------------
+    # --- outbox -----------------------------------------------------------
     def send(self, customer: str, text: str) -> None:
-        with self._lock:
-            self._db.execute("INSERT INTO outbox(ts,customer,text) VALUES(?,?,?)", (now_iso(), customer, text))
-            self._db.commit()
+        self.db.execute("INSERT INTO outbox(ts,customer,text) VALUES(?,?,?)", (now_iso(), customer, text))
 
     def outbox(self, customer: str | None = None) -> list[dict]:
         if customer:
-            rows = self._db.execute("SELECT * FROM outbox WHERE customer=? ORDER BY id", (customer,))
-        else:
-            rows = self._db.execute("SELECT * FROM outbox ORDER BY id")
-        return [dict(r) for r in rows]
+            return self.db.all("SELECT * FROM outbox WHERE customer=? ORDER BY id", (customer,))
+        return self.db.all("SELECT * FROM outbox ORDER BY id")
 
-    # --- audit --------------------------------------------------------
+    # --- audit ------------------------------------------------------------
     def audit(self, actor: str, action: str, data: dict | None = None) -> str:
-        with self._lock:
-            last = self._db.execute("SELECT hash FROM audit ORDER BY seq DESC LIMIT 1").fetchone()
+        payload = _j(_scrub(data or {}))
+        with self.db.atomic(lock_id=42):
+            last = self.db.one("SELECT hash FROM audit ORDER BY seq DESC LIMIT 1")
             prev = last["hash"] if last else "0" * 64
             ts = now_iso()
-            payload = json.dumps(_scrub(data or {}), ensure_ascii=False, sort_keys=True, default=str)
             h = hashlib.sha256(f"{prev}|{ts}|{actor}|{action}|{payload}".encode()).hexdigest()
-            self._db.execute("INSERT INTO audit(ts,actor,action,data,prev_hash,hash) VALUES(?,?,?,?,?,?)",
-                             (ts, actor, action, payload, prev, h))
-            self._db.commit()
-            return h
+            self.db.execute("INSERT INTO audit(ts,actor,action,data,prev_hash,hash) VALUES(?,?,?,?,?,?)",
+                            (ts, actor, action, payload, prev, h))
+        return h
 
     def audit_log(self, limit: int = 200) -> list[dict]:
-        rows = self._db.execute("SELECT * FROM audit ORDER BY seq DESC LIMIT ?", (limit,))
-        return [dict(r) for r in rows]
+        return self.db.all("SELECT * FROM audit ORDER BY seq DESC LIMIT ?", (limit,))
 
     def verify_audit(self) -> bool:
         prev = "0" * 64
-        for r in self._db.execute("SELECT * FROM audit ORDER BY seq"):
+        for r in self.db.all("SELECT * FROM audit ORDER BY seq"):
             h = hashlib.sha256(f"{prev}|{r['ts']}|{r['actor']}|{r['action']}|{r['data']}".encode()).hexdigest()
             if r["prev_hash"] != prev or r["hash"] != h:
                 return False
             prev = h
         return True
+
+
+def store_for(merchant_id: str) -> Store:
+    """Postgres when DATABASE_URL(_UNPOOLED) is set (Vercel + Neon), else a local SQLite file."""
+    url = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("DATABASE_URL")
+    if url and url.startswith(("postgres://", "postgresql://")):
+        try:
+            return Store(url, namespace=merchant_id)
+        except Exception as e:  # keep the demo alive; the state endpoint shows the fallback
+            import sys
+            print(f"safepay: postgres unavailable ({type(e).__name__}), falling back to sqlite", file=sys.stderr)
+    db_dir = os.environ.get("SAFEPAY_DB_DIR", "/tmp")
+    return Store(os.path.join(db_dir, f"safepay-{merchant_id}.db"), namespace=merchant_id)
