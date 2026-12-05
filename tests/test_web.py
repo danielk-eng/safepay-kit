@@ -178,3 +178,21 @@ def test_acp_negotiation_to_discounted_checkout():
                       headers={"Idempotency-Key": "neg-2"})
     assert bad.status_code == 400
     assert client.get("/api/yoga_studio/negotiations").json()["sessions"][0]["status"] == "accepted"
+
+
+def test_refund_request_api_requires_owner_of_order():
+    o = client.post("/api/yoga_studio/checkout", json={"customer": "rf-web", "items": [{"sku": "single", "qty": 1}]}).json()
+    oid = o["order"]["order_id"]
+    client.post(f"/api/yoga_studio/checkout/{oid}/complete")
+    client.post(f"/api/yoga_studio/sandbox/simulate-paid/{oid}", json={})
+    assert client.post("/api/yoga_studio/refunds", json={"order_id": oid, "reason": "x"}).status_code == 400
+    assert client.post("/api/yoga_studio/refunds", json={"order_id": oid, "reason": "x", "customer": "mallory"}).json()["status"] == "denied"
+    r = client.post("/api/yoga_studio/refunds", json={"order_id": oid, "reason": "болела", "customer": "rf-web"}).json()
+    assert r["status"] == "pending_owner"
+
+
+def test_profile_and_lms_endpoints_validate():
+    assert client.post("/api/yoga_studio/profiles/p1", json={"birthday": "13-40"}).status_code == 400
+    assert client.post("/api/yoga_studio/profiles/p1", json={"birthday": "12-05", "visited": True}).json() == {"birthday": "12-05", "visited": True}
+    assert client.post("/api/yoga_studio/lms/SP-NOPE", json={"progress_pct": 10}).status_code == 404
+    assert client.post("/api/yoga_studio/price", json={"items": [{"sku": "nope"}]}).status_code == 400

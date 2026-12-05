@@ -398,6 +398,26 @@ async def issue_mandate(merchant: str, req: Request):
                       ("budget", "max_per_order", "hours", "allowed_skus", "purpose") if x in b})
 
 
+@app.post("/api/{merchant}/refunds")
+async def refund_request(merchant: str, req: Request):
+    """Customer asks for a refund (same path as the chat tool request_refund): code checks + policy amount,
+    the LLM (if configured) only explains, the owner decides in the approval gateway."""
+    _rate_limit(req)
+    k = kit(merchant)
+    raw = await req.body()
+    agent = _api_agent(req, k, raw)            # same binding as /checkout: orders belong to "<agent>:<customer>"
+    try:
+        b = json.loads(raw or b"{}")
+    except json.JSONDecodeError:
+        raise HTTPException(400, "body must be JSON")
+    if not b.get("customer"):
+        raise HTTPException(400, "customer required")
+    cust = f"{agent}:{str(b['customer'])[:40]}"
+    r = k.refunds.request(str(b.get("order_id", ""))[:32], str(b.get("reason", ""))[:1000], b.get("amount"),
+                          customer=cust)
+    return r.as_dict()
+
+
 @app.post("/api/{merchant}/sandbox/simulate-paid/{order_id}")
 async def sandbox_paid(merchant: str, order_id: str, req: Request):
     """SANDBOX ONLY. Invoices of the YooKassa test shop cannot be paid, so the owner can inject a
