@@ -130,7 +130,10 @@ class Commerce:
                 line["options"] = {o: True for o in opts}
             cart.append(line)
         # Published promotions: computed by code from the business's records, never from the chat.
-        profile = self.store.kv_get(f"profile:{customer}") if customer else None
+        profile = dict(self.store.kv_get(f"profile:{customer}") or {}) if customer else None
+        if customer and not profile.get("visited") and any(
+                o["status"] in ("completed", "partially_refunded", "refunded") for o in self.store.orders(customer=customer)):
+            profile["visited"] = True        # a paying customer is not on a first visit any more
         cart = pricing.apply(self.cfg, cart, profile)
         for ln in cart:
             if ln.get("options") and not ln.get("discount"):

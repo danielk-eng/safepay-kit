@@ -100,3 +100,12 @@ def test_school_catalog_from_offer():
     assert prices["all-1m"] == "2500.00" and prices["all-3m"] == "6750.00" and prices["all-6m"] == "12750.00"
     assert {v for k, v in prices.items() if k.startswith("course-")} == {"9800.00"}
     assert s.section("refunds")["policy"]["full_days"] == 14
+
+
+def test_paid_customer_is_no_longer_first_visit():
+    st = Store(":memory:", CFG.merchant_id)
+    com = Commerce(CFG, FakeYooKassaMCP(), st, MandateSigner("k"))
+    oid = com.create_checkout("lena", [{"sku": "trial", "qty": 1}]).data["order"]["order_id"]
+    st.update_order(oid, status="completed")
+    r = com.create_checkout("lena", [{"sku": "pass5", "qty": 1}, {"sku": "trial", "qty": 1}])
+    assert r.data["order"]["amount"] == "7300.00"
