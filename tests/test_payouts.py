@@ -16,7 +16,7 @@ from tests.conftest import ROOT
 @pytest.fixture
 def mk(monkeypatch):
     monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
-    cfg = load_config(ROOT / "merchants" / "craft_market.yaml")
+    cfg = load_config(ROOT / "tests" / "fixtures" / "merchants" / "craft_market.yaml")
     store, signer = Store(), MandateSigner("test-key")
     com = Commerce(cfg, FakeYooKassaMCP(), store, signer)
     com.risk.enabled = False

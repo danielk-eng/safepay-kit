@@ -104,25 +104,42 @@ class Commerce:
         return out or ([] if q else self.search_catalog())
 
     # --- cart -----------------------------------------------------------
-    def _build_cart(self, items: list[dict]) -> tuple[list[dict], Decimal]:
+    def _build_cart(self, items: list[dict], customer: str | None = None) -> tuple[list[dict], Decimal]:
         if not items:
             raise CheckoutError("корзина пуста")
-        merged: dict[str, int] = {}
+        from . import pricing
+        known_opts = {r["option"] for r in (self.cfg.section("promotions").get("rules") or [])
+                      if r.get("kind") == "option"}
+        merged: dict[tuple, int] = {}
         for it in items:
             sku, qty = str(it.get("sku", "")), int(it.get("qty", 1))
             if qty < 1:
                 raise CheckoutError(f"неверное количество для {sku}")
-            merged[sku] = merged.get(sku, 0) + qty
-        cart, total = [], Decimal(0)
-        for sku, qty in merged.items():
+            opts = tuple(sorted(o for o in known_opts if it.get(o) or (it.get("options") or {}).get(o)))
+            merged[(sku, opts)] = merged.get((sku, opts), 0) + qty
+        cart = []
+        for (sku, opts), qty in merged.items():
             item = self.cfg.item(sku)
             if item is None:
                 raise CheckoutError(f"товара {sku!r} нет в каталоге")
             if qty > item.max_qty:
                 raise CheckoutError(f"{item.title}: не больше {item.max_qty} шт.")
             # Price always comes from the merchant catalog, never from the model.
-            cart.append({"sku": sku, "title": item.title, "price": _money(item.price), "qty": qty})
-            total += item.price * qty
+            line = {"sku": sku, "title": item.title, "price": _money(item.price), "qty": qty}
+            if opts:
+                line["options"] = {o: True for o in opts}
+            cart.append(line)
+        # Published promotions: computed by code from the business's records, never from the chat.
+        profile = self.store.kv_get(f"profile:{customer}") if customer else None
+        cart = pricing.apply(self.cfg, cart, profile)
+        for ln in cart:
+            if ln.get("options") and not ln.get("discount"):
+                ln.pop("options")      # an option that earns nothing is not part of the deal
+            elif ln.get("discount", {}).get("rule") and ln.get("options"):
+                ln["title"] += " — " + ", ".join(r.get("title", r["option"]) for r in
+                                                 self.cfg.section("promotions")["rules"]
+                                                 if r.get("kind") == "option" and r["option"] in ln["options"])
+        total = sum((Decimal(ln["price"]) * ln["qty"] for ln in cart), Decimal(0))
         if total > self.cfg.max_order_amount:
             raise CheckoutError(f"сумма {_money(total)} больше лимита магазина {self.cfg.max_order_amount}")
         return cart, total
@@ -143,7 +160,7 @@ class Commerce:
             from .negotiation import Negotiator
             cart, total = Negotiator(self).verify_quote(quote, quote_buyer or customer, items)
         else:
-            cart, total = self._build_cart(items)
+            cart, total = self._build_cart(items, customer)
         order, created = self.store.create_order(
             intent_key=key, customer=customer, cart=cart, cart_hash=cart_hash(cart),
             amount=_money(total), currency=self.cfg.currency, mandate_id=mandate_id)
@@ -161,7 +178,7 @@ class Commerce:
         order = self._get(order_id)
         if order["status"] not in ("ready_for_payment", "pending_approval"):
             raise CheckoutError(f"заказ {order_id} уже {order['status']}, корзину менять нельзя")
-        cart, total = self._build_cart(items)
+        cart, total = self._build_cart(items, order["customer"])
         if order["status"] == "pending_approval":
             # the owner approved (or will approve) an exact cart; a changed cart voids every pending approval
             for ap in self.store.approvals("pending"):
@@ -275,7 +292,7 @@ class Commerce:
         args: dict[str, Any] = {
             "amount": {"value": order["amount"], "currency": order["currency"]},
             "cart": [{"description": i["title"][:128], "price": {"value": i["price"], "currency": order["currency"]},
-                      "quantity": i["qty"]} for i in order["cart"]],
+                      "quantity": i["qty"]} for i in order["cart"] if Decimal(i["price"]) > 0],   # gifts: no 0 ₽ lines
             "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
             # MCP has no metadata: the checkout id goes into the description as a reconciliation marker.
             "description": f"{self.cfg.name[:90]} · заказ {order_id}",

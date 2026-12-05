@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from decimal import Decimal
 import uuid
 from typing import Any
 
@@ -74,7 +75,7 @@ def build_receipt(order: dict, customer_email: str | None = None, customer_phone
             "vat_code": vat_code,
             "payment_mode": "full_payment",
             "payment_subject": payment_subject,
-        } for i in order["cart"]],
+        } for i in order["cart"] if Decimal(str(i["price"])) > 0],
     }
 
 

@@ -1,0 +1,92 @@
+# FROZEN synthetic fixture for regression tests/eval (not a real business). The demo catalogs live in /merchants.
+# Client 3: a small marketplace of craft workshops. Buyers pay the marketplace once (one YooKassa
+# payment per order); the kit splits each item to its seller, keeps a refund reserve and pays sellers
+# out only through the owner's approval gateway (REST payouts; mock until payout credentials are set).
+merchant:
+  id: craft-market
+  name: Маркетплейс мастер-классов «Своими руками»
+  currency: RUB
+  owner_name: Марина
+  tone: тепло, на «вы», коротко
+
+catalog:
+  - sku: ceramics
+    title: Мастер-класс по гончарному делу (3 часа)
+    price: "3500.00"
+    aliases: [гончар, керамика, глина]
+    max_qty: 4
+  - sku: candles
+    title: Мастер-класс «Свечи из соевого воска»
+    price: "2200.00"
+    aliases: [свечи, воск]
+    max_qty: 4
+  - sku: leather
+    title: Кожаный кошелёк своими руками
+    price: "4100.00"
+    aliases: [кожа, кошелёк]
+    max_qty: 2
+
+receipts:
+  enabled: true
+  vat_code: 1
+  payment_subject: service
+
+payments:
+  invoice_ttl_hours: 24
+  max_order_amount: "30000.00"
+  daily_cap: "300000.00"
+
+reminders:
+  after_minutes: [60, 600]
+  reissue_expired: true
+
+refunds:
+  window_days: 7
+  hard_limit: "30000.00"
+  rules: |
+    - Полный возврат при отмене за 48 часов до мастер-класса.
+    - Позже — возврат 50%, кроме болезни мастера (тогда 100%).
+
+agent_mandate:
+  budget: "100000.00"
+  max_per_order: "15000.00"
+  hours: 168
+  allowed_skus: [ceramics, candles, leather]
+  purpose: Продажа мастер-классов маркетплейса
+
+marketplace:
+  commission_pct: 15          # marketplace fee, the rest goes to the seller
+  refund_reserve_pct: 10      # held back from each seller's balance against future refunds
+  hold_days: 0                # days after capture before money is payable (0 for the demo)
+  min_payout: "1000.00"
+  sellers:
+    gleb:   {name: Мастерская Глеба (керамика), skus: [ceramics], payout: {type: bank_card, card_last4: "4477"}}
+    alisa:  {name: Свечная Алисы, skus: [candles], commission_pct: 12, payout: {type: yoo_money, account: "4100***91"}}
+    timur:  {name: Кожевня Тимура, skus: [leather], payout: {type: sbp, phone: "+7***-**-17", bank_id: "100000000111"}}
+
+dunning:
+  smart: true
+  timezone: Europe/Moscow
+  quiet_hours: [22, 9]
+  channels: [chat, email]
+  max_touches: 3
+  min_gap_minutes: 45
+  first_after_minutes: 60
+  last_call_hours: 2
+  paydays: [5, 20]
+
+risk:
+  enabled: true
+  warn_at: 30
+  review_at: 60
+  velocity_minutes: 10
+  velocity_orders: 3
+  new_customer_limit: "8000"
+  channel_burst: 10
+  bulk_qty: 4
+
+x402:
+  require_signature: true
+  max_skew_seconds: 300
+  agents:
+    demo-agent: dqFRwN8ghJRL01QEccaIKZg3ehzkloJFdwSFnediQ8M

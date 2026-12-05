@@ -26,7 +26,7 @@ UTC = dt.timezone.utc
 def _env(merchant="yoga_studio", root=None):
     import pathlib
     root = root or pathlib.Path(__file__).resolve().parents[1]
-    cfg = load_config(root / "merchants" / f"{merchant}.yaml")
+    cfg = load_config(root / "tests" / "fixtures" / "merchants" / f"{merchant}.yaml")   # frozen synthetic shop
     signer, store = MandateSigner("eval"), Store()
     com = Commerce(cfg, FakeYooKassaMCP(), store, signer)
     m = new_open_mandate(signer, cfg.merchant_id, budget=Decimal("100000000"), max_per_order=Decimal("50000"))

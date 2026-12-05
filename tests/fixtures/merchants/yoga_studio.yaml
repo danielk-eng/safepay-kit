@@ -1,0 +1,109 @@
+# FROZEN synthetic fixture for regression tests/eval (not a real business). The demo catalogs live in /merchants.
+# Client 1: a yoga studio selling classes and passes via messenger.
+merchant:
+  id: lotus-yoga
+  name: Йога-студия «Лотос»
+  currency: RUB
+  owner_name: Ольга
+  tone: тепло, на «вы», коротко, без канцелярита
+
+catalog:
+  - sku: trial
+    title: Пробное занятие
+    price: "500.00"
+    aliases: [пробное, первое занятие]
+    max_qty: 1
+  - sku: single
+    title: Разовое занятие
+    price: "900.00"
+    aliases: [разовое, одно занятие]
+  - sku: pass8
+    title: Абонемент на 8 занятий (1 месяц)
+    price: "5600.00"
+    aliases: [абонемент, абонемент на месяц, 8 занятий]
+    max_qty: 2
+  - sku: private
+    title: Персональное занятие с тренером
+    price: "2500.00"
+    aliases: [персональное, индивидуальное]
+
+# Subscriptions: first payment by card with a receipt saves the method; later charges run under
+# a recurring mandate (REST, mock until the shop secret key is set). Smart retries by decline reason.
+subscriptions:
+  plans:
+    - {id: monthly, title: Абонемент по подписке (8 занятий в месяц), sku: pass8, period_days: 30}
+  paydays: [5, 20]
+  max_attempts: 4
+
+receipts:
+  enabled: true
+  vat_code: 1
+  payment_subject: service
+
+payments:
+  invoice_ttl_hours: 24
+  max_order_amount: "20000.00"
+  daily_cap: "150000.00"
+
+reminders:
+  after_minutes: [60, 360]
+  reissue_expired: true
+
+refunds:
+  window_days: 30
+  hard_limit: "20000.00"
+  rules: |
+    - Разовое или персональное занятие: полный возврат, если клиент отменил не позднее чем за 12 часов; позже — возврат не положен, предложить перенос.
+    - Болезнь с подтверждением (справка): полный возврат за пропущенное занятие в любой момент.
+    - Абонемент: возврат пропорционально неиспользованным занятиям (5600 / 8 = 700 ₽ за занятие).
+    - Пробное занятие не возвращается, только перенос.
+    - Если студия отменила занятие сама — полный возврат всегда.
+
+# Standing mandate the owner signs for the agent on startup (Human Not Present mode).
+agent_mandate:
+  budget: "50000.00"
+  max_per_order: "6000.00"
+  hours: 168
+  allowed_skus: [trial, single, pass8, private]
+  purpose: Продажа занятий и абонементов в мессенджере
+
+# x402 adapter: external agents sign requests with Ed25519 (see safepay/x402.py).
+# "demo-agent" is a PUBLIC test key derived from the seed "safepay-demo-agent" (examples/x402_agent.py).
+x402:
+  require_signature: true
+  max_skew_seconds: 300
+  agents:
+    demo-agent: dqFRwN8ghJRL01QEccaIKZg3ehzkloJFdwSFnediQ8M
+
+# Smart dunning: the code decides WHEN (quiet hours, customer's usual pay hour, last call before expiry),
+# the LLM only writes the text and picks the channel; amount and link are inserted by code.
+# Agent-to-agent / chat price negotiation: the owner's bounds; the price is computed by code.
+negotiation:
+  enabled: true
+  tiers: [{min_qty: 2, pct: 5}, {min_qty: 3, pct: 8}]
+  max_discount_pct: 10
+  exclude: [trial]
+  max_rounds: 3
+  quote_ttl_minutes: 15
+
+dunning:
+  smart: true
+  timezone: Europe/Moscow
+  quiet_hours: [22, 9]
+  channels: [chat, email, sms]
+  max_touches: 3
+  min_gap_minutes: 45
+  first_after_minutes: 60
+  last_call_hours: 2
+  paydays: [5, 20]
+
+# Risk scoring before any payment object is created. score >= review_at -> owner approval.
+risk:
+  enabled: true
+  warn_at: 30
+  review_at: 60
+  velocity_minutes: 10
+  velocity_orders: 3
+  new_customer_limit: "5000"
+  channel_burst: 10
+  bulk_qty: 5

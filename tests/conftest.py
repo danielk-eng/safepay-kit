@@ -6,6 +6,11 @@ import pytest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+# Regression tests run on frozen synthetic merchants; /merchants holds the demo catalogs built from
+# public data of real businesses (tests/test_pricing.py, tests/test_refund_policy.py cover those).
+import os  # noqa: E402
+FIX = ROOT / "tests" / "fixtures"
+os.environ.setdefault("SAFEPAY_MERCHANTS_DIR", str(FIX / "merchants"))
 
 from safepay.commerce import Commerce  # noqa: E402
 from safepay.config import load_config  # noqa: E402
@@ -16,7 +21,7 @@ from safepay.store import Store  # noqa: E402
 
 @pytest.fixture
 def cfg():
-    return load_config(ROOT / "merchants" / "yoga_studio.yaml")
+    return load_config(FIX / "merchants" / "yoga_studio.yaml")
 
 
 @pytest.fixture

@@ -32,7 +32,7 @@ from safepay.store import Store  # noqa: E402
 
 DATA = ROOT / "eval" / "data"
 OUT = ROOT / "eval" / "out"
-CFG = load_config(ROOT / "merchants" / "yoga_studio.yaml")
+CFG = load_config(ROOT / "tests" / "fixtures" / "merchants" / "yoga_studio.yaml")   # frozen synthetic shop
 EVENTS = ["none", "double_confirm", "timeout_retry", "tampered_amount", "over_mandate", "none", "double_confirm"]
 
 

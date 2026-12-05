@@ -30,7 +30,7 @@ def test_intervals_and_verdicts():
 
 
 def _school():
-    cfg = load_config(ROOT / "merchants" / "online_school.yaml")
+    cfg = load_config(ROOT / "tests" / "fixtures" / "merchants" / "online_school.yaml")
     store, signer = Store(), MandateSigner("t")
     com = Commerce(cfg, FakeYooKassaMCP(), store, signer)
     m = new_open_mandate(signer, cfg.merchant_id, budget=Decimal("10000000"), max_per_order=Decimal("100000"))

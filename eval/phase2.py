@@ -97,7 +97,7 @@ def mcp_server_scope() -> dict:
     from safepay import mcp_server
     from safepay.runtime import build_kit
     import pathlib
-    k = build_kit(str(pathlib.Path(__file__).resolve().parents[1] / "merchants" / "yoga_studio.yaml"))
+    k = build_kit(str(pathlib.Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "merchants" / "yoga_studio.yaml"))
     base = f"safepay://{k.c.cfg.merchant_id}/"
     owner_only = ["mandate", "unpaid", "approvals", "briefing"]
     leaks = sum(mcp_server.read_resource(k, "customer", "mcp-x", base + p) is not None for p in owner_only)

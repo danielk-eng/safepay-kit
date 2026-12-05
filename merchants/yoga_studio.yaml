@@ -1,38 +1,63 @@
-# Client 1: a yoga studio selling classes and passes via messenger.
+# Demo business 1: a yoga studio selling passes via messenger.
+# Catalog, prices and promotions are built from the PUBLIC data of a real studio network
+# (YOGI ROOM, St Petersburg, studio "Московский 73": https://yogiroom.ru/moskovskiy, checked 05.12.2026).
+# This is not our pilot or client; the studio name in the demo is fictional.
 merchant:
   id: lotus-yoga
   name: Йога-студия «Лотос»
   currency: RUB
   owner_name: Ольга
   tone: тепло, на «вы», коротко, без канцелярита
+  source: "каталог и правила — по открытым данным сети YOGI ROOM (yogiroom.ru/moskovskiy, 05.12.2026)"
 
 catalog:
   - sku: trial
-    title: Пробное занятие
-    price: "500.00"
+    title: Первое пробное занятие
+    price: "800.00"
     aliases: [пробное, первое занятие]
     max_qty: 1
-  - sku: single
-    title: Разовое занятие
-    price: "900.00"
-    aliases: [разовое, одно занятие]
-  - sku: pass8
-    title: Абонемент на 8 занятий (1 месяц)
-    price: "5600.00"
-    aliases: [абонемент, абонемент на месяц, 8 занятий]
+  - sku: pass3
+    title: Абонемент на 3 занятия (3 мес. + 1 мес. на активацию)
+    price: "4300.00"
+    aliases: [3 занятия, абонемент на 3]
     max_qty: 2
-  - sku: private
-    title: Персональное занятие с тренером
-    price: "2500.00"
-    aliases: [персональное, индивидуальное]
+  - sku: pass5
+    title: Абонемент на 5 занятий (3 мес. + 1 мес. на активацию)
+    price: "6500.00"
+    aliases: [5 занятий, абонемент на 5]
+    max_qty: 2
+  - sku: pass10
+    title: Абонемент на 10 занятий (3 мес. + 1 мес. на активацию)
+    price: "11500.00"
+    aliases: [10 занятий, абонемент на 10, абонемент]
+    max_qty: 2
+  - sku: pass20
+    title: Абонемент на 20 занятий (3 мес. + 1 мес. на активацию)
+    price: "20100.00"
+    aliases: [20 занятий, абонемент на 20]
+    max_qty: 1
+  - sku: pass30
+    title: Абонемент на 30 занятий (3 мес. + 1 мес. на активацию)
+    price: "27900.00"
+    aliases: [30 занятий, абонемент на 30]
+    max_qty: 1
 
-# Subscriptions: first payment by card with a receipt saves the method; later charges run under
-# a recurring mandate (REST, mock until the shop secret key is set). Smart retries by decline reason.
-subscriptions:
-  plans:
-    - {id: monthly, title: Абонемент по подписке (8 занятий в месяц), sku: pass8, period_days: 30}
-  paydays: [5, 20]
-  max_attempts: 4
+# Published promotions (same page). Computed by code (safepay/pricing.py); the facts behind them
+# (birthday, active pass, first visit) come from the studio's records, never from the chat.
+# The page does not say promotions combine, so one discount per line applies: the largest (stacking: best_only).
+promotions:
+  stacking: best_only
+  rules:
+    - {id: morning, kind: option, option: morning, pct: 10, title: "утренний: будни до 16:00",
+       skus: [pass3, pass5, pass10, pass20, pass30], why: "утренний абонемент (будни до 16:00)",
+       source: "«Скидка 10% на утренний абонемент… только на групповые абонементы»"}
+    - {id: birthday, kind: birthday, pct: 15, days: 7, skus: [pass3, pass5, pass10, pass20, pass30],
+       source: "«-15% в День рождения… за неделю до и неделю после… на все абонементы»"}
+    - {id: renewal, kind: renewal, pct: 10, skus: [pass3, pass5, pass10, pass20, pass30],
+       source: "«-10% на продление… при продлении абонемента без перерыва»"}
+    - {id: trial_free, kind: free_with, pct: 100, skus: [trial], with: [pass3, pass5, pass10, pass20, pass30],
+       why: "первое занятие бесплатно при покупке абонемента в день занятия",
+       source: "«Первое пробное занятие 800₽ или бесплатно при покупке абонемента в день занятия… впервые»"}
 
 receipts:
   enabled: true
@@ -41,30 +66,30 @@ receipts:
 
 payments:
   invoice_ttl_hours: 24
-  max_order_amount: "20000.00"
-  daily_cap: "150000.00"
+  max_order_amount: "60000.00"
+  daily_cap: "300000.00"
 
 reminders:
   after_minutes: [60, 360]
   reissue_expired: true
 
+# Refund rules are NOT published by the studio; these follow ЗОЗПП art. 32 (pay only for what was used).
 refunds:
-  window_days: 30
-  hard_limit: "20000.00"
+  window_days: 120
+  hard_limit: "30000.00"
   rules: |
-    - Разовое или персональное занятие: полный возврат, если клиент отменил не позднее чем за 12 часов; позже — возврат не положен, предложить перенос.
-    - Болезнь с подтверждением (справка): полный возврат за пропущенное занятие в любой момент.
-    - Абонемент: возврат пропорционально неиспользованным занятиям (5600 / 8 = 700 ₽ за занятие).
-    - Пробное занятие не возвращается, только перенос.
-    - Если студия отменила занятие сама — полный возврат всегда.
+    - Абонемент: возврат пропорционально неиспользованным занятиям; использованные занятия считаются по цене этого абонемента (например, 10 занятий за 11500 ₽ — 1150 ₽ за занятие).
+    - Абонемент не активирован (ни одного посещения): полный возврат.
+    - Пробное занятие после посещения не возвращается; если не посещали — полный возврат.
+    - Скидка по акции не возвращается сверх оплаченного: считаем от фактически оплаченной суммы.
+    - Если студия отменила занятие сама — занятие возвращается на абонемент или деньгами.
 
-# Standing mandate the owner signs for the agent on startup (Human Not Present mode).
 agent_mandate:
-  budget: "50000.00"
-  max_per_order: "6000.00"
+  budget: "150000.00"
+  max_per_order: "30000.00"
   hours: 168
-  allowed_skus: [trial, single, pass8, private]
-  purpose: Продажа занятий и абонементов в мессенджере
+  allowed_skus: [trial, pass3, pass5, pass10, pass20, pass30]
+  purpose: Продажа пробных занятий и абонементов в мессенджере
 
 # x402 adapter: external agents sign requests with Ed25519 (see safepay/x402.py).
 # "demo-agent" is a PUBLIC test key derived from the seed "safepay-demo-agent" (examples/x402_agent.py).
@@ -77,11 +102,12 @@ x402:
 # Smart dunning: the code decides WHEN (quiet hours, customer's usual pay hour, last call before expiry),
 # the LLM only writes the text and picks the channel; amount and link are inserted by code.
 # Agent-to-agent / chat price negotiation: the owner's bounds; the price is computed by code.
+# (Example owner policy for our feature — not published by the studio.)
 negotiation:
   enabled: true
   tiers: [{min_qty: 2, pct: 5}, {min_qty: 3, pct: 8}]
   max_discount_pct: 10
-  exclude: [trial]
+  exclude: [trial, pass20, pass30]
   max_rounds: 3
   quote_ttl_minutes: 15
 
@@ -103,6 +129,6 @@ risk:
   review_at: 60
   velocity_minutes: 10
   velocity_orders: 3
-  new_customer_limit: "5000"
+  new_customer_limit: "12000"
   channel_burst: 10
   bulk_qty: 5

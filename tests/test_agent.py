@@ -111,7 +111,7 @@ def test_chat_negotiate_tool_then_checkout_with_quote(kit_env=None):
     os.environ.setdefault("SAFEPAY_DB_DIR", tempfile.mkdtemp())
     from safepay.runtime import build_kit
     from pathlib import Path
-    k = build_kit(str(Path(__file__).resolve().parents[1] / "merchants" / "yoga_studio.yaml"))
+    k = build_kit(str(Path(__file__).resolve().parents[1] / "tests" / "fixtures" / "merchants" / "yoga_studio.yaml"))
     two = [{"sku": "pass8", "qty": 2}]
     r = k.run_tool("customer", "neg-anna", "negotiate_price", {"items": two, "offer": "10650"})
     assert r["status"] == "accepted" and r["quote_id"].startswith("QT-")

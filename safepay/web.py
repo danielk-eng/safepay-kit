@@ -17,7 +17,8 @@ from .runtime import build_kit
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _ORDER = ["yoga_studio", "online_school"]
-MERCHANTS = {p.stem: p for p in sorted((ROOT / "merchants").glob("*.yaml"),
+MERCHANTS_DIR = pathlib.Path(os.environ.get("SAFEPAY_MERCHANTS_DIR") or ROOT / "merchants")
+MERCHANTS = {p.stem: p for p in sorted(MERCHANTS_DIR.glob("*.yaml"),
                                       key=lambda p: (_ORDER.index(p.stem) if p.stem in _ORDER else 99, p.stem))}
 _kits: dict = {}
 _lock = threading.Lock()
@@ -126,12 +127,90 @@ def tools():
     return tool_manifest()
 
 
+@app.get("/api/{merchant}/promotions")
+def promotions(merchant: str):
+    """Published promotions of the business and the source line of its catalog."""
+    from . import pricing
+    k = kit(merchant)
+    return {"source": k.c.cfg.section("merchant").get("source", ""), "rules": pricing.describe(k.c.cfg)}
+
+
+@app.post("/api/{merchant}/price")
+async def price_preview(merchant: str, req: Request):
+    """What the cart costs for this customer today (code applies the published promotions). Creates nothing."""
+    b = await req.json()
+    k = kit(merchant)
+    try:
+        cart, total = k.c._build_cart(list(b.get("items") or [])[:20], str(b.get("customer") or "")[:64] or None)
+    except Exception as e:
+        raise HTTPException(400, str(e)[:200])
+    return {"cart": cart, "total": f"{total:.2f}"}
+
+
+@app.get("/api/{merchant}/profiles/{customer}")
+def profile_get(merchant: str, customer: str):
+    return kit(merchant).c.store.kv_get(f"profile:{customer[:64]}") or {}
+
+
+@app.post("/api/{merchant}/profiles/{customer}")
+async def profile_set(merchant: str, customer: str, req: Request):
+    """Owner / CRM sets the facts promotions depend on (birthday MM-DD, pass_until YYYY-MM-DD, visited)."""
+    import datetime as _dt
+    b = await req.json()
+    _owner(req, b)
+    prof = {}
+    if b.get("birthday"):
+        bd = str(b["birthday"])[-5:]
+        try:
+            _dt.date(2000, int(bd[:2]), int(bd[3:]))
+        except Exception:
+            raise HTTPException(400, "birthday must be MM-DD")
+        prof["birthday"] = bd
+    if b.get("pass_until"):
+        try:
+            prof["pass_until"] = _dt.date.fromisoformat(str(b["pass_until"])).isoformat()
+        except ValueError:
+            raise HTTPException(400, "pass_until must be YYYY-MM-DD")
+    if b.get("visited") is not None:
+        prof["visited"] = bool(b["visited"])
+    k = kit(merchant)
+    k.c.store.kv_put(f"profile:{customer[:64]}", prof)
+    k.c.store.audit("owner", "profile.set", {"customer": customer[:64], **prof})
+    return prof
+
+
+@app.post("/api/{merchant}/lms/{order_id}")
+async def lms_set(merchant: str, order_id: str, req: Request):
+    """The school's LMS reports learning progress for an order (share of lessons passed). In the public demo
+    the payment date may be shifted back (paid_days_ago) so the refund policy can be shown; marked demo."""
+    import datetime as _dt
+    b = await req.json()
+    _owner(req, b)
+    k = kit(merchant)
+    if not k.c.store.get_order(order_id):
+        raise HTTPException(404, "order not found")
+    try:
+        p = float(b["progress_pct"])
+        assert 0 <= p <= 100
+    except Exception:
+        raise HTTPException(400, "progress_pct 0..100 required")
+    facts = {"progress_pct": p}
+    if b.get("paid_days_ago") is not None and os.environ.get("SAFEPAY_PUBLIC_DEMO") == "1":
+        d = max(0, min(400, int(b["paid_days_ago"])))
+        facts["paid_at"] = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        facts["demo_shifted_days"] = d
+    k.c.store.kv_put(f"lms:{order_id}", facts)
+    k.c.store.audit("lms", "progress.reported", {"order_id": order_id, **facts})
+    return facts
+
+
 @app.get("/api/merchants")
 def merchants():
     out = []
     for mid in merchant_ids():
         k = kit(mid)
         out.append({"id": mid, "merchant_id": k.c.cfg.merchant_id, "name": k.c.cfg.name, "owner": k.c.cfg.owner_name,
+                    "source": k.c.cfg.section("merchant").get("source", ""),
                     "live": k.live,
                     "catalog": k.c.product_feed(), "refund_rules": k.c.cfg.refunds.rules,
                     "mandate_id": k.mandate_id})

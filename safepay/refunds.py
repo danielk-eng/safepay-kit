@@ -78,9 +78,15 @@ class RefundDesk:
                 return Result(True, "pending_owner", "запрос уже у владельца", {"approval_id": ap["approval_id"]})
         verdict = {"decision": "approve", "amount": str(req), "rationale": "LLM недоступна, решение за владельцем",
                    "reply": "Передал запрос владельцу, ответим в ближайшее время."}
+        from .refund_policy import compute
+        calc = compute(self.c.cfg, order, self.c.store.kv_get(f"lms:{order_id}"))
+        rules = pol.rules
+        if calc and calc.get("amount") is not None:
+            # the published policy is computed by code; the LLM may only explain it
+            rules += f"\nРАСЧЁТ ПО ПРАВИЛАМ (код, менять нельзя): {calc['amount']} ₽ — {calc['why']}"
         if self.triage:
             try:
-                v = self.triage(order, reason, str(req), pol.rules)
+                v = self.triage(order, reason, str(req), rules)
                 if v.get("decision") in ("approve", "partial", "deny"):
                     verdict.update(v)
             except Exception as e:  # LLM failure must not block the human path
@@ -89,11 +95,18 @@ class RefundDesk:
         rec = min(parsed, remaining) if parsed and parsed > 0 else req
         if verdict["decision"] == "deny":
             rec = req
+        if calc and calc.get("amount") is not None:
+            code_amt = min(Decimal(calc["amount"]), req)
+            verdict["decision"] = "approve" if code_amt >= req else ("partial" if code_amt > 0 else "deny")
+            rec = code_amt if code_amt > 0 else req
+            verdict["rationale"] = f"По правилам магазина: {calc['why']}. " + str(verdict.get("rationale", ""))[:300]
+        elif calc:
+            verdict["rationale"] = calc["why"]
         ap = self.gateway.propose("refund", order_id, str(rec.quantize(Decimal("0.01"))), reason,
                                   verdict["decision"], str(verdict.get("rationale", "")))
         return Result(True, "pending_owner", str(verdict.get("reply", "")),
                       {"approval_id": ap["approval_id"], "recommendation": verdict["decision"],
-                       "amount": ap["amount"], "rationale": ap["rationale"]})
+                       "amount": ap["amount"], "rationale": ap["rationale"], "policy": calc})
 
     def decide(self, approval_id: str, approve: bool, owner: str, amount: str | None = None) -> Result:
         return self.gateway.decide(approval_id, approve, owner, amount)
