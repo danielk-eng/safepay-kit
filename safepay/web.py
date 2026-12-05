@@ -217,6 +217,7 @@ def state(merchant: str):
             "subscriptions": k.billing.all()[-20:], "billing": k.billing.stats(),
             "risk": __import__("safepay.agent", fromlist=["risk_state"]).risk_state(k.c),
             "disputes": k.disputes.all()[-10:],
+            "mcp_contract": k.c.contract.state(),
             "marketplace": {"sellers": list(k.payouts.balances().values()), "payouts": k.payouts.history()[-10:]}
             if k.payouts.enabled else None,
             "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
@@ -649,4 +650,13 @@ def metrics():
 
 @app.get("/healthz")
 def health():
-    return {"ok": True}
+    """Liveness + MCP contract verdict per merchant (cached, re-checked hourly)."""
+    out = {}
+    for mid in MERCHANTS:
+        try:
+            st = kit(mid).c.contract.state()
+            out[mid] = {"status": st.get("status"), "checked_at": st.get("checked_at"),
+                        "problems": {k: v["problems"] for k, v in (st.get("tools") or {}).items() if v["problems"]}}
+        except Exception as e:
+            out[mid] = {"status": "error", "error": type(e).__name__}
+    return {"ok": True, "mcp_contract": out, "public_demo": public_demo()}

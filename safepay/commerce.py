@@ -69,7 +69,9 @@ class Commerce:
         self.events = events or EventGateway(store, mcp)
         self.events.handlers.append(self._on_event)
         from .risk import RiskEngine
+        from .contract import ContractGuard
         from .wallet import Wallet
+        self.contract = ContractGuard(mcp, store)
         self.risk = RiskEngine(self)
         self.wallet = Wallet(self)
 
@@ -243,6 +245,14 @@ class Commerce:
         flow = flow or order.get("flow") or self.cfg.payment_flow
         if flow == "rest_payment":
             return self._issue_rest_payment(order, mandate_id, cm, owner_approved, attempt, customer_email, capture)
+        allowed, contract = self.contract.write_allowed()
+        if not allowed:
+            # the MCP write schema changed under us: never send a half-understood create_invoice
+            self.store.audit("guard", "create_invoice.blocked_by_contract",
+                             {"order_id": order_id, "problems": contract["tools"].get("create_invoice", {})})
+            return Result(False, "contract_blocked", "инструмент create_invoice в MCP ЮKassa изменился — выставление "
+                          "счетов приостановлено до проверки; статусы и сверка работают",
+                          {"order": self._public(order), "contract": contract.get("tools", {}).get("create_invoice")})
         order = self._move(order, "complete_in_progress")
         expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=self.cfg.invoice_ttl_hours)
         args: dict[str, Any] = {

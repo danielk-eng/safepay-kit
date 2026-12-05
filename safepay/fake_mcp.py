@@ -17,6 +17,22 @@ TOOLS = ["create_payment", "get_payment", "get_payments", "create_invoice",
          "get_invoice", "get_refunds", "get_refund"]
 
 
+def _obj(props, required=None):
+    return {"type": "object", "properties": {p: {} for p in props}, **({"required": required} if required else {})}
+
+
+# Copied from the real server's tools/list (05.12.2026): property names and required fields.
+SCHEMAS = {
+    "create_payment": _obj(["amount", "description", "gateway_id"], ["amount"]),
+    "get_payment": _obj(["id"], ["id"]),
+    "get_payments": _obj(["created_at_gte", "created_at_lte", "limit", "next_cursor", "payment_method", "status"]),
+    "create_invoice": _obj(["amount", "cart", "description", "expires_at", "gateway_id"], ["amount", "cart", "expires_at"]),
+    "get_invoice": _obj(["id"], ["id"]),
+    "get_refunds": _obj(["created_at_gte", "created_at_lte", "limit", "next_cursor", "payment_id", "status"]),
+    "get_refund": _obj(["id"], ["id"]),
+}
+
+
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
@@ -31,7 +47,7 @@ class FakeYooKassaMCP:
         self.calls: list[tuple[str, dict]] = []
 
     def list_tools(self) -> list[dict[str, Any]]:
-        return [{"name": n} for n in TOOLS]
+        return [{"name": n, "inputSchema": SCHEMAS.get(n, {"type": "object", "properties": {}})} for n in TOOLS]
 
     # --- test helpers -------------------------------------------------
     def pay_invoice(self, invoice_id: str, method: str = "bank_card") -> dict:
