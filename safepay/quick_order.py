@@ -114,11 +114,13 @@ def cart_reply(order: dict) -> str:
         q = f" × {ln['qty']}" if ln.get("qty", 1) != 1 else ""
         price, lp = _rub(ln["price"]), _rub(ln.get("list_price") or ln["price"])
         why = (ln.get("discount") or {}).get("why")
+        if (ln.get("options") or {}).get("morning"):
+            why = None                    # the title already says «утренний: будни до 16:00»
         lines.append(f"- {ln['title']}{q}: " + (f"~~{lp}~~ **{price}**" if lp != price else f"**{price}**")
                      + (f" ({why})" if why else ""))
     return ("Ваш заказ:\n" + "\n".join(lines) + f"\n\nИтого: **{_rub(order['amount'])}**. Выставить счёт на оплату?")
 
 
 def _rub(v) -> str:
-    s = f"{float(v):,.2f}".replace(",", " ").replace(".00", "")
-    return f"{s} ₽"
+    s = f"{float(v):,.2f}".replace(",", "\u00a0").replace(".00", "")
+    return f"{s}\u00a0₽"           # no-break spaces: «4 300 ₽» never wraps

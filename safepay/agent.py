@@ -377,7 +377,8 @@ class Kit:
         st = r.get("status")
         call = {"tool": "complete_checkout", "args": {"order_id": o["order_id"]}, "ok": r.get("ok", True),
                 "status": st, "by": by}
-        amt = f"{o['amount'].replace('.00', '')} ₽"
+        from .quick_order import _rub
+        amt = _rub(o["amount"])
         if st == "awaiting_payment":
             d = r.get("data") or r
             url = d.get("url") or (d.get("order") or {}).get("url")

@@ -45,10 +45,10 @@ class NoLLM:
 def test_chat_cart_then_yes_without_llm(tmp_path):
     k = build_kit(str(ROOT / "merchants" / "yoga_studio.yaml"), db_path=str(tmp_path / "k.db"), live=False, llm=NoLLM())
     t = k.chat("customer", "anna", "Хочу утренний абонемент на 3 занятия и пробное сегодня")
-    assert "3 870 ₽" in t.reply and "Выставить счёт" in t.reply and t.tool_calls[0]["by"].startswith("code")
+    assert "3\u00a0870\u00a0₽" in t.reply and "Выставить счёт" in t.reply and t.tool_calls[0]["by"].startswith("code")
     assert k.c.store.orders(customer="anna")[-1]["status"] == "ready_for_payment"     # shown, not issued
     t = k.chat("customer", "anna", "да, оформляйте")
-    assert t.tool_calls[0]["status"] == "awaiting_payment" and "Счёт выставлен на **3870 ₽**" in t.reply
+    assert t.tool_calls[0]["status"] == "awaiting_payment" and "Счёт выставлен на **3\u00a0870\u00a0₽**" in t.reply
 
 
 def test_order_plus_issue_in_one_message(tmp_path):
@@ -63,7 +63,7 @@ def test_order_plus_issue_in_one_message(tmp_path):
 def test_cart_reply_format():
     r = cart_reply({"amount": "3870.00", "cart": [{"title": "A", "qty": 1, "price": "3870.00", "list_price": "4300.00",
                                                    "discount": {"why": "утренний"}}]})
-    assert "~~4 300 ₽~~ **3 870 ₽** (утренний)" in r and "Итого: **3 870 ₽**" in r
+    assert "~~4\u00a0300\u00a0₽~~ **3\u00a0870\u00a0₽** (утренний)" in r and "Итого: **3\u00a0870\u00a0₽**" in r
 
 
 def test_model_total_without_cart_is_never_shown(tmp_path):
@@ -84,4 +84,4 @@ def test_model_total_without_cart_is_never_shown(tmp_path):
             raise AssertionError("third call not needed")
     k = build_kit(str(ROOT / "merchants" / "yoga_studio.yaml"), db_path=str(tmp_path / "k.db"), live=False, llm=L())
     t = k.chat("customer", "zoe", "я новичок, утром по будням, абонемент на 3 и пробное, если можно")
-    assert "5100" not in t.reply and "3 870 ₽" in t.reply and k.llm.n == 2
+    assert "5100" not in t.reply and "3\u00a0870\u00a0₽" in t.reply and k.llm.n == 2
