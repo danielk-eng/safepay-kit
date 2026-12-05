@@ -23,6 +23,20 @@ _kits: dict = {}
 _lock = threading.Lock()
 
 app = FastAPI(title="SafePay Kit", version="0.1.0")
+_hits: dict[str, list[float]] = {}
+RATE_PER_MIN = int(os.environ.get("SAFEPAY_RATE_PER_MIN", "20"))
+
+
+def _rate_limit(req: Request) -> None:
+    """Public demo protection: N chat turns per minute per client IP."""
+    import time
+    ip = (req.headers.get("x-forwarded-for") or (req.client.host if req.client else "?")).split(",")[0].strip()
+    now = time.time()
+    hits = [t for t in _hits.get(ip, []) if now - t < 60]
+    if len(hits) >= RATE_PER_MIN:
+        raise HTTPException(429, "слишком много запросов, подождите минуту")
+    hits.append(now)
+    _hits[ip] = hits
 
 
 def kit(merchant: str):
@@ -80,6 +94,7 @@ def api_complete(merchant: str, order_id: str):
 
 @app.post("/api/{merchant}/chat")
 async def chat(merchant: str, req: Request):
+    _rate_limit(req)
     b = await req.json()
     k = kit(merchant)
     if not k.llm:
