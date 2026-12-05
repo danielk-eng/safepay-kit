@@ -33,6 +33,7 @@ class TickReport:
     errors: list[str] = field(default_factory=list)
     proactive: list[dict] = field(default_factory=list)
     usage: list[dict] = field(default_factory=list)
+    ms: dict = field(default_factory=dict)          # where the pass spent its time: poll / proactive / usage
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
@@ -87,7 +88,9 @@ class Autopilot:
                 self._reissue(order, rep)
                 continue
             self._maybe_remind(order, rep)
+        rep.ms["poll"] = int((time.monotonic() - t0) * 1000)
         self._thank_paid(rep)
+        t1 = time.monotonic()
         try:
             from .proactive import Proactive
             mid = self.mandate_provider() if self.mandate_provider else None
@@ -96,12 +99,15 @@ class Autopilot:
                              for a in pro.run()["actions"]]
         except Exception as e:  # proactive must never break dunning
             rep.errors.append(f"proactive: {e}")
+        rep.ms["proactive"] = int((time.monotonic() - t1) * 1000)
+        t2 = time.monotonic()
         try:
             if self.c.cfg.section("usage").get("meters"):
                 from .metering import Metering
                 rep.usage = Metering(self.c, now=self.now).tick(mid)
         except Exception as e:  # usage billing must never break dunning
             rep.errors.append(f"usage: {e}")
+        rep.ms["usage"] = int((time.monotonic() - t2) * 1000)
         if rep.paid or rep.reminded or rep.expired or rep.proactive or rep.usage:
             self.store.audit("autopilot", "tick", rep.as_dict())
         return rep
