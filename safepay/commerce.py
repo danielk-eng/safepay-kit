@@ -331,7 +331,9 @@ class Commerce:
             "cart_mandate": cm["id"] if cm else None, "owner_approved": owner_approved,
             "intent_key": self.intents.key_for(order, "create_invoice", attempt)})
         self.events.emit("local", "invoice", inv["id"], "pending", order_id, {"url": order["url"]})
-        return Result(True, "awaiting_payment", "счёт выставлен", {"order": self._public(order), "url": order["url"]})
+        msk = _msk(order.get("expires_at") or "")
+        return Result(True, "awaiting_payment", f"счёт выставлен; ссылка действует до {msk}" if msk else "счёт выставлен",
+                      {"order": self._public(order), "url": order["url"], "expires_msk": msk})
 
     def _issue_rest_payment(self, order: dict, mandate_id, cm, owner_approved: bool, attempt: int,
                             email: str | None, capture: bool) -> Result:
