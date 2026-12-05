@@ -1,31 +1,39 @@
-"""AP2-style spending mandates for the agent, enforced in front of the YooKassa MCP.
+"""AP2-style mandates, enforced at the merchant before any YooKassa MCP call.
 
-Two kinds, shaped after Google AP2 Intent/Cart mandates:
+Visa, Mastercard and Stripe check mandates and tokens inside the network. In
+Russia there is no such layer, so SafePay Kit checks the same constraints at
+the merchant, before calling the YooKassa MCP, and leaves a verifiable trail.
 
-* Open mandate (``safepay.mandate.open.1``) — signed by the merchant owner.
-  "The agent may issue invoices for these SKUs, up to X per order, Y in total,
-  until <date>". Within it the agent acts with no human in the loop.
-* Checkout mandate (``safepay.mandate.checkout.1``) — issued by the agent for
-  one concrete cart: binds cart_hash + amount to the open mandate.
+* Intent mandate (``safepay.mandate.intent.1``) — signed by the **owner** in the
+  console (a trusted surface, not the LLM): budget, per-order limit, allowed
+  SKUs, expiry, max invoices. Human-not-present mode: within it the agent acts
+  alone.
+* Cart mandate (``safepay.mandate.cart.1``) — signed by the **agent key** for
+  one concrete checkout: binds cart_hash + amount + checkout id to the intent
+  mandate. Stored, referenced from the invoice intent and the audit log.
 
-Signatures are HMAC-SHA256 with the owner key from the environment
-(``SAFEPAY_OWNER_KEY``); the LLM never sees the key. YooKassa does not enforce
-mandates at network level, so this module plus the budget ledger is the
-enforcement point, and every decision lands in the audit log.
+Signatures: Ed25519 (``cryptography``). Keys are derived from secrets in the
+environment; the model never sees them. Verification needs only public keys.
 """
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import hashlib
-import hmac
 import json
 import os
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 
-OPEN_VCT = "safepay.mandate.open.1"
-CHECKOUT_VCT = "safepay.mandate.checkout.1"
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+INTENT_VCT = "safepay.mandate.intent.1"
+CART_VCT = "safepay.mandate.cart.1"
+OPEN_VCT = INTENT_VCT          # backwards-compatible names
+CHECKOUT_VCT = CART_VCT
 
 
 def canonical(obj) -> bytes:
@@ -46,35 +54,64 @@ def _iso(t: dt.datetime) -> str:
     return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _b64(b: bytes) -> str:
+    return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+
+def _unb64(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def key_from_secret(secret: str | bytes) -> Ed25519PrivateKey:
+    seed = hashlib.sha256(secret.encode() if isinstance(secret, str) else secret).digest()
+    return Ed25519PrivateKey.from_private_bytes(seed)
+
+
+def public_b64(pub: Ed25519PublicKey) -> str:
+    return _b64(pub.public_bytes(Encoding.Raw, PublicFormat.Raw))
+
+
 class MandateSigner:
-    def __init__(self, key: str | bytes | None = None):
-        key = key or os.environ.get("SAFEPAY_OWNER_KEY", "")
-        if not key:
-            # Demo fallback: a random per-process key. Mandates do not survive restarts.
-            key = os.urandom(32)
-        self._key = key.encode() if isinstance(key, str) else key
+    """Holds the owner key (intent mandates) and the agent key (cart mandates)."""
+
+    def __init__(self, owner_secret: str | bytes | None = None, agent_secret: str | bytes | None = None):
+        owner_secret = owner_secret or os.environ.get("SAFEPAY_OWNER_KEY") or os.urandom(32)
+        agent_secret = agent_secret or os.environ.get("SAFEPAY_AGENT_KEY") or (
+            (owner_secret if isinstance(owner_secret, bytes) else owner_secret.encode()) + b"|agent")
+        self._owner = key_from_secret(owner_secret)
+        self._agent = key_from_secret(agent_secret)
+        self.public = {"owner": public_b64(self._owner.public_key()), "agent": public_b64(self._agent.public_key())}
 
     def __repr__(self) -> str:
-        return "MandateSigner(***)"
+        return f"MandateSigner(owner={self.public['owner'][:8]}…, agent={self.public['agent'][:8]}…)"
 
-    def sign(self, body: dict) -> dict:
-        body = {k: v for k, v in body.items() if k != "sig"}
-        body["sig"] = hmac.new(self._key, canonical(body), hashlib.sha256).hexdigest()
+    def sign(self, body: dict, role: str = "owner") -> dict:
+        body = {k: v for k, v in body.items() if k not in ("sig", "kid", "alg") and not k.startswith("_")}
+        body["alg"] = "Ed25519"
+        body["kid"] = role
+        key = self._owner if role == "owner" else self._agent
+        body["sig"] = _b64(key.sign(canonical({k: v for k, v in body.items() if k != "sig"})))
         return body
 
-    def verify(self, mandate: dict) -> bool:
-        sig = mandate.get("sig", "")
+    def verify(self, mandate: dict, role: str | None = None) -> bool:
+        kid = mandate.get("kid")
+        if kid not in self.public or (role and kid != role) or mandate.get("alg") != "Ed25519":
+            return False
         body = {k: v for k, v in mandate.items() if k != "sig" and not k.startswith("_")}
-        good = hmac.new(self._key, canonical(body), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, good)
+        pub = Ed25519PublicKey.from_public_bytes(_unb64(self.public[kid]))
+        try:
+            pub.verify(_unb64(mandate.get("sig", "")), canonical(body))
+            return True
+        except (InvalidSignature, ValueError):
+            return False
 
 
-def new_open_mandate(signer: MandateSigner, merchant_id: str, *, budget: Decimal, max_per_order: Decimal,
-                     currency: str = "RUB", allowed_skus: list[str] | None = None, hours: int = 72,
-                     max_invoices: int = 100, purpose: str = "", issued_by: str = "owner") -> dict:
+def new_intent_mandate(signer: MandateSigner, merchant_id: str, *, budget: Decimal, max_per_order: Decimal,
+                       currency: str = "RUB", allowed_skus: list[str] | None = None, hours: int = 72,
+                       max_invoices: int = 100, purpose: str = "", issued_by: str = "owner") -> dict:
     now = _utcnow()
     return signer.sign({
-        "vct": OPEN_VCT,
+        "vct": INTENT_VCT,
         "id": "MD-" + uuid.uuid4().hex[:8].upper(),
         "merchant_id": merchant_id,
         "currency": currency,
@@ -84,24 +121,31 @@ def new_open_mandate(signer: MandateSigner, merchant_id: str, *, budget: Decimal
         "max_invoices": max_invoices,
         "purpose": purpose,
         "issued_by": issued_by,
+        "presence": "human_not_present",
         "iat": _iso(now),
         "exp": _iso(now + dt.timedelta(hours=hours)),
-    })
+    }, role="owner")
 
 
-def new_checkout_mandate(signer: MandateSigner, open_mandate: dict, order: dict) -> dict:
+new_open_mandate = new_intent_mandate
+
+
+def new_cart_mandate(signer: MandateSigner, intent: dict, order: dict) -> dict:
     now = _utcnow()
     return signer.sign({
-        "vct": CHECKOUT_VCT,
+        "vct": CART_VCT,
         "id": "CM-" + uuid.uuid4().hex[:8].upper(),
-        "open_mandate_id": open_mandate["id"],
+        "intent_mandate_id": intent["id"],
         "checkout_id": order["order_id"],
         "cart_hash": order["cart_hash"],
         "amount": order["amount"],
         "currency": order["currency"],
         "iat": _iso(now),
         "exp": _iso(now + dt.timedelta(minutes=15)),
-    })
+    }, role="agent")
+
+
+new_checkout_mandate = new_cart_mandate
 
 
 @dataclass
@@ -120,12 +164,19 @@ class Budget:
                 "remaining": str(self.remaining), "invoices": self.invoices}
 
 
-RESERVING = {"creating", "uncertain", "pending"}
-CAPTURED = {"paid", "refunded", "partially_refunded"}
+def budget_from_ledger(mandate: dict, balances: dict[str, Decimal], invoices: int) -> Budget:
+    """reserve on invoice issued; capture moves it to captured; release frees it."""
+    z = Decimal(0)
+    reserved = balances.get("reserve", z) - balances.get("release", z) - balances.get("capture", z)
+    return Budget(Decimal(mandate["budget"]), max(reserved, z), balances.get("capture", z), invoices)
+
+
+RESERVING = {"complete_in_progress", "unknown", "awaiting_payment"}
+CAPTURED = {"completed", "refunded", "partially_refunded"}
 
 
 def budget_state(mandate: dict, orders: list[dict]) -> Budget:
-    """Ledger derived from orders: pending invoices reserve, paid ones capture, expired release."""
+    """Budget derived from checkout statuses (used for what-if checks before posting to the ledger)."""
     reserved = sum((Decimal(o["amount"]) for o in orders if o["status"] in RESERVING), Decimal(0))
     captured = sum((Decimal(o["amount"]) for o in orders if o["status"] in CAPTURED), Decimal(0))
     n = sum(1 for o in orders if o["status"] in RESERVING | CAPTURED)
@@ -140,13 +191,13 @@ class MandateCheck:
 
 def check_open_mandate(signer: MandateSigner, mandate: dict | None, order: dict, orders_under: list[dict],
                        now: dt.datetime | None = None) -> MandateCheck:
-    """May the agent complete this checkout on its own under this mandate?"""
+    """May the agent complete this checkout on its own under this intent mandate?"""
     if mandate is None:
         return MandateCheck(False, ["нет действующего мандата"])
+    if mandate.get("vct") != INTENT_VCT or not signer.verify(mandate, role="owner"):
+        return MandateCheck(False, ["подпись мандата недействительна"])
     reasons: list[str] = []
     now = now or _utcnow()
-    if mandate.get("vct") != OPEN_VCT or not signer.verify(mandate):
-        return MandateCheck(False, ["подпись мандата недействительна"])
     if mandate.get("_revoked"):
         reasons.append("мандат отозван владельцем")
     if _iso(now) > mandate["exp"]:
@@ -170,10 +221,13 @@ def check_open_mandate(signer: MandateSigner, mandate: dict | None, order: dict,
     return MandateCheck(not reasons, reasons)
 
 
+check_intent_mandate = check_open_mandate
+
+
 def check_checkout_mandate(signer: MandateSigner, cm: dict, order: dict) -> MandateCheck:
+    if cm.get("vct") != CART_VCT or not signer.verify(cm, role="agent"):
+        return MandateCheck(False, ["подпись cart-мандата недействительна"])
     reasons = []
-    if cm.get("vct") != CHECKOUT_VCT or not signer.verify(cm):
-        return MandateCheck(False, ["подпись checkout-мандата недействительна"])
     if cm["checkout_id"] != order["order_id"]:
         reasons.append("мандат выписан на другой заказ")
     if cm["cart_hash"] != order["cart_hash"]:
@@ -181,5 +235,8 @@ def check_checkout_mandate(signer: MandateSigner, cm: dict, order: dict) -> Mand
     if cm["amount"] != order["amount"]:
         reasons.append("сумма изменилась после подписи мандата")
     if _iso(_utcnow()) > cm["exp"]:
-        reasons.append("checkout-мандат просрочен")
+        reasons.append("cart-мандат просрочен")
     return MandateCheck(not reasons, reasons)
+
+
+check_cart_mandate = check_checkout_mandate
