@@ -204,9 +204,13 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
   const d = await api(`/api/${M.id}/dunning`);
-  $('#dun').innerHTML = `<p class="mute" style="margin-top:0">Для каждого неоплаченного счёта: что агент сделает сейчас и какие правила проверил. Время магазина ускорено ×${d.time_scale}; тихие часы ${d.quiet_hours.join('–')}; каналы: ${esc(d.channels.join(', '))}. Текст пишет LLM, сумму и ссылку вставляет код.</p>` +
+  const ab = d.ab ? `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:8px"><b>A/B вживую: ${esc(d.ab.experiment)}</b> <span class="mute">— половина счетов (по хешу номера заказа, навсегда) идёт по фиксированному расписанию как контроль</span>
+    <table><tr><th>Ветка</th><th>Закрыто счетов</th><th>Оплачено</th><th>Доля, 95% ДИ</th><th>Касаний на счёт</th><th>Медиана до оплаты, ч</th></tr>
+    ${['smart','fixed'].map(a => { const x = d.ab.arms[a]; return `<tr><td>${a === 'smart' ? 'умный агент' : 'фикс. расписание'}</td><td>${x.invoices}</td><td>${x.paid}</td><td>${x.paid_share ?? '—'} [${x.ci95.join('…')}]</td><td>${x.touches_per_invoice ?? '—'}</td><td>${x.median_hours_to_pay ?? '—'}</td></tr>`; }).join('')}</table>
+    <div><b>${esc(d.ab.verdict)}</b> <span class="mute">разница ${d.ab.diff_pp ?? '—'} п.п., ДИ ${d.ab.diff_ci95_pp.join('…')}; для +10 п.п. нужно ~${d.ab.needed_per_arm_for_10pp} на ветку</span></div></div>` : '';
+  $('#dun').innerHTML = ab + `<p class="mute" style="margin-top:0">Для каждого неоплаченного счёта: что агент сделает сейчас и какие правила проверил. Время магазина ускорено ×${d.time_scale}; тихие часы ${d.quiet_hours.join('–')}; каналы: ${esc(d.channels.join(', '))}. Текст пишет LLM, сумму и ссылку вставляет код.</p>` +
     (d.items.length ? d.items.slice().reverse().map(it => `<div style="border-top:1px solid var(--line);padding:6px 0">
-      <b class="mono">${it.order_id}</b> ${esc(it.customer)} · ${it.amount} ₽ · касаний ${it.reminders_sent} → <b>${{send:'напомнить сейчас', wait:'подождать', stop:'не напоминать'}[it.now.action]}</b>
+      <b class="mono">${it.order_id}</b> ${it.arm ? '<span class="badge">' + (it.arm === 'smart' ? 'A/B: умный' : 'A/B: контроль') + '</span> ' : ''}${esc(it.customer)} · ${it.amount} ₽ · касаний ${it.reminders_sent} → <b>${{send:'напомнить сейчас', wait:'подождать', stop:'не напоминать'}[it.now.action]}</b>
       ${it.now.next_check ? '<span class="mute">до ' + esc(it.now.next_check.replace('T',' ')) + ' UTC</span>' : ''}
       <div class="mute">почему: ${esc(it.now.why.join('; '))}${it.now.action === 'send' ? ' · канал: ' + esc(it.now.channel) + ' — ' + esc(it.now.channel_why) : ''}</div>
       <div class="mono" style="font-size:11px">${it.now.rules.map(r => `${esc(r.rule)}: <b>${RES[r.result] || esc(r.result)}</b> (${esc(r.detail)})`).join(' · ')}</div>

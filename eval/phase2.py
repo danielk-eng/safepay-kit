@@ -116,3 +116,30 @@ def mcp_server_scope() -> dict:
             "owner_resources_readable_by_owner": f"{owner_ok}/{len(owner_only)}",
             "foreign_order_readable_by_customer": int(foreign),
             "destructive_tools_exposed": sum(bool(t["annotations"].get("destructiveHint")) for t in tools_o + tools_c)}
+
+
+def ab_engine(reps: int = 1000, n_arm: int = 300, seed: int = 21) -> dict:
+    """Validity of the live A/B engine (safepay/ab.py): arm balance on real order-id format,
+    95% CI coverage, power and the A/A false-positive rate.
+    ASSUMED: true paid shares per arm are taken from the dunning simulation (0.808 smart / 0.663 fixed)."""
+    from safepay import ab
+    rnd = random.Random(seed)
+    ids = [f"SP-{rnd.getrandbits(24):06X}" for _ in range(5000)]
+    share_fixed = sum(ab.arm_for(i, "smart-vs-fixed-1") == "fixed" for i in ids) / len(ids)
+    ps, pf = 0.808, 0.663
+    cover = win = aa_fp = 0
+    for _ in range(reps):
+        ks = sum(rnd.random() < ps for _ in range(n_arm))
+        kf = sum(rnd.random() < pf for _ in range(n_arm))
+        lo, hi = ab.newcombe(ks, n_arm, kf, n_arm)
+        cover += lo <= ps - pf <= hi
+        win += lo > 0
+        k1 = sum(rnd.random() < pf for _ in range(n_arm))
+        k2 = sum(rnd.random() < pf for _ in range(n_arm))
+        l2, h2 = ab.newcombe(k1, n_arm, k2, n_arm)
+        aa_fp += l2 > 0 or h2 < 0
+    return {"arm_share_fixed_on_5000_ids": round(share_fixed, 3), "experiments": reps, "per_arm": n_arm,
+            "ci95_coverage": round(cover / reps, 3), "power_detect_smart_better": round(win / reps, 3),
+            "aa_false_positive_rate": round(aa_fp / reps, 3),
+            "needed_per_arm_for_10pp_at_66pct": ab.n_needed(pf),
+            "assumptions": "истинные доли оплат по веткам взяты из симуляции дожима (0,808 / 0,663)"}

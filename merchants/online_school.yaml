@@ -74,6 +74,8 @@ dunning:
   first_after_minutes: 60
   last_call_hours: 2
   paydays: [5, 20]
+  # live A/B: half of the invoices get the fixed schedule (reminders.after_minutes) as control
+  ab: {enabled: true, experiment: smart-vs-fixed-1, control_share: 0.5}
 
 # Risk scoring before any payment object is created. score >= review_at -> owner approval.
 risk:

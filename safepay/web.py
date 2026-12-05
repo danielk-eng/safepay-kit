@@ -643,20 +643,33 @@ def disputes_export(merchant: str, case_id: str, format: str = "md"):
 def dunning_explain(merchant: str):
     """Why each unpaid order gets (or does not get) a reminder right now: rules checked, decision, past touches."""
     import datetime as dt
+    from .ab import arm_for, config as ab_config, report as ab_report
     from .dunning import SmartDunning
     k = kit(merchant)
     sd = SmartDunning(k.c)
+    abc = ab_config(k.c.cfg)
     now = dt.datetime.now(dt.timezone.utc)
     items = []
     for o in k.c.store.orders():
         if o["status"] != "awaiting_payment":
             continue
-        d = sd.decide(o, now, k.autopilot.time_scale, dry=True)
+        arm = None
+        if abc["enabled"]:
+            got = (o.get("extra") or {}).get("ab") or {}
+            arm = got.get("arm") or arm_for(o["order_id"], abc["experiment"], abc["control_share"])
+        if arm == "fixed":
+            sched = k.c.cfg.reminder_after_minutes
+            n = int(o["reminders_sent"])
+            nowd = {"action": "wait" if n < len(sched) else "stop", "channel": "chat", "channel_why": "",
+                    "why": [f"контрольная ветка A/B: фиксированное расписание +{' / +'.join(str(x) for x in sched)} мин, "
+                            "без тихих часов и привычек клиента"], "rules": [], "next_check": None}
+        else:
+            nowd = sd.decide(o, now, k.autopilot.time_scale, dry=True).as_dict()
         items.append({"order_id": o["order_id"], "customer": o["customer"], "amount": o["amount"],
-                      "reminders_sent": o["reminders_sent"], "now": d.as_dict(),
+                      "reminders_sent": o["reminders_sent"], "now": nowd, "arm": arm,
                       "history": (o.get("extra") or {}).get("dunning", [])})
     return {"time_scale": k.autopilot.time_scale, "quiet_hours": list(sd.quiet), "channels": sd.channels,
-            "items": items[-15:]}
+            "items": items[-15:], "ab": ab_report(k.c.store, k.c.cfg) if abc["enabled"] else None}
 
 
 @app.get("/api/{merchant}/mcp-server")

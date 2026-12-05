@@ -474,4 +474,4 @@ def run_all(llm=None) -> dict:
 def _phase2() -> dict:
     from eval import phase2
     return {"owner_links": phase2.owner_links(), "proactive": phase2.proactive_bounds(),
-            "mcp_server": phase2.mcp_server_scope()}
+            "mcp_server": phase2.mcp_server_scope(), "ab_engine": phase2.ab_engine()}

@@ -98,7 +98,11 @@ class Autopilot:
 
     # --- dunning --------------------------------------------------------
     def _maybe_remind(self, order: dict, rep: TickReport) -> None:
-        if self.smart:
+        from .ab import assign
+        arm = assign(self.store, order, self.c.cfg)       # live A/B: sticky, deterministic arm per order
+        if arm is not None:
+            order = self.store.get_order(order["order_id"])
+        if (arm == "smart") or (arm is None and self.smart):
             return self._smart_remind(order, rep)
         sched = self.c.cfg.reminder_after_minutes
         n = int(order["reminders_sent"])

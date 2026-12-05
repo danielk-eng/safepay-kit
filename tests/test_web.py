@@ -152,3 +152,9 @@ def test_proactive_endpoint_dry_run_and_bounds():
     r = client.get("/api/yoga_studio/proactive").json()
     assert r["next_pass"]["dry"] is True and "не двигает деньги" in r["never"]
     assert {"cart_after_min", "per_customer_window_min"} <= set(r["bounds"])
+
+
+def test_dunning_ab_card_on_online_school():
+    r = client.get("/api/online_school/dunning").json()
+    assert r["ab"]["experiment"] == "smart-vs-fixed-1" and "verdict" in r["ab"]
+    assert client.get("/api/yoga_studio/dunning").json()["ab"] is None
