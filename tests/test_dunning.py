@@ -73,3 +73,13 @@ def test_demo_time_scale_does_not_leak_into_customer_text(env):
     o = issue(env, t - dt.timedelta(minutes=2), ttl_h=24)
     d = SmartDunning(env.com).decide(o, t, time_scale=60)      # 2 real min = 120 shop min
     assert d.action == "send" and "~24 ч" in d.text
+
+
+def test_decision_lists_every_rule_checked(env):
+    t = dt.datetime(2026, 12, 7, 20, 30, tzinfo=UTC)          # 23:30 Moscow -> quiet hours
+    o = issue(env, t - dt.timedelta(hours=2))
+    d = SmartDunning(env.com).decide(o, t, dry=True)
+    assert [r["rule"] for r in d.rules][-1] == "тихие часы магазина" and d.rules[-1]["result"] == "wait"
+    d2 = SmartDunning(env.com).decide(o, t + dt.timedelta(hours=13), dry=True)
+    assert d2.action == "send" and d2.channel_why and not d2.text          # dry run writes nothing
+    assert {"день зарплаты", "привычное время оплат клиента"} <= {r["rule"] for r in d2.rules}

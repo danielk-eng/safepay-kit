@@ -119,7 +119,8 @@ class Autopilot:
         n = int(order["reminders_sent"])
         extra = dict(order.get("extra") or {})
         extra["dunning"] = (extra.get("dunning") or []) + [{"at": now.strftime("%Y-%m-%dT%H:%M:%S"),
-                                                           "channel": d.channel, "why": d.why, "tone": d.tone}]
+                                                           "channel": d.channel, "why": d.why, "tone": d.tone,
+                                                           "channel_why": d.channel_why, "rules": d.rules}]
         prefix = "" if d.channel == "chat" else f"[{d.channel}] "
         self.store.send(order["customer"], prefix + d.text)
         self.store.update_order(order["order_id"], reminders_sent=n + 1, extra=extra)

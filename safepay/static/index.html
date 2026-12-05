@@ -97,11 +97,13 @@
     <div class="card" style="margin-top:16px" id="backoffice">
       <h2>Бэк-офис владельца</h2>
       <div class="tabs" id="tabs">
-        <button data-t="brief" class="on">Сводка дня</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
+        <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
+      <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
+      <div class="pane" id="p-mcp"><div id="mcpcard" class="mute">…</div></div>
       <div class="pane" id="p-subs">
         <p style="margin:0 0 6px"><span class="badge proto">прототип протокола, не боевой рекуррент</span> <span class="badge mode" data-mode>REST: …</span></p>
         <div class="row" style="margin:0 0 6px"><input id="s_cust" value="anna" style="width:110px" title="клиент"><input id="s_email" value="anna@example.com" title="email для чека"><input id="s_plan" value="monthly" style="width:100px" title="тариф"><button id="s_offer">1. Показать условия клиенту</button></div>
@@ -165,6 +167,8 @@ function setMerchant(id){
   $('#chips').innerHTML = (CHIPS[id]||[]).map(t => `<button class="ghost">${esc(t)}</button>`).join('');
   [...$('#chips').children].forEach(b => b.onclick = () => { $('#text').value = b.textContent; send(); });
   refresh(); loadBrief(false);
+  const tab = new URLSearchParams(location.search).get('tab');
+  if (tab) { const b = document.querySelector(`[data-t="${tab}"]`); if (b) b.click(); }
 }
 async function send(){
   const text = $('#text').value.trim(); if (!text) return;
@@ -190,7 +194,28 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b));
   document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + b.dataset.t));
   if (b.dataset.t === 'brief') loadBrief(false);
+  if (b.dataset.t === 'dun') loadDunning();
+  if (b.dataset.t === 'mcp') loadMcp();
 });
+const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
+async function loadDunning(){
+  const d = await api(`/api/${M.id}/dunning`);
+  $('#dun').innerHTML = `<p class="mute" style="margin-top:0">Для каждого неоплаченного счёта: что агент сделает сейчас и какие правила проверил. Время магазина ускорено ×${d.time_scale}; тихие часы ${d.quiet_hours.join('–')}; каналы: ${esc(d.channels.join(', '))}. Текст пишет LLM, сумму и ссылку вставляет код.</p>` +
+    (d.items.length ? d.items.slice().reverse().map(it => `<div style="border-top:1px solid var(--line);padding:6px 0">
+      <b class="mono">${it.order_id}</b> ${esc(it.customer)} · ${it.amount} ₽ · касаний ${it.reminders_sent} → <b>${{send:'напомнить сейчас', wait:'подождать', stop:'не напоминать'}[it.now.action]}</b>
+      ${it.now.next_check ? '<span class="mute">до ' + esc(it.now.next_check.replace('T',' ')) + ' UTC</span>' : ''}
+      <div class="mute">почему: ${esc(it.now.why.join('; '))}${it.now.action === 'send' ? ' · канал: ' + esc(it.now.channel) + ' — ' + esc(it.now.channel_why) : ''}</div>
+      <div class="mono" style="font-size:11px">${it.now.rules.map(r => `${esc(r.rule)}: <b>${RES[r.result] || esc(r.result)}</b> (${esc(r.detail)})`).join(' · ')}</div>
+      ${it.history.length ? '<div class="mono" style="font-size:11px">было: ' + it.history.map(h => esc(h.at.slice(11,16) + ' ' + h.channel + ' ' + (h.tone||'') + ' — ' + (h.why||[]).join('; '))).join(' | ') + '</div>' : ''}
+    </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
+}
+async function loadMcp(){
+  const c = await api(`/api/${M.id}/mcp-server`);
+  const row = t => `<tr><td class="mono">${esc(t.name)}</td><td>${t.annotations.readOnlyHint ? 'readOnly' : ''}${t.annotations.idempotentHint ? ' idempotent' : ''}${t.annotations.destructiveHint === false ? ' non-destructive' : ''}</td><td class="mute">${esc(t.description)}</td></tr>`;
+  $('#mcpcard').innerHTML = `<p style="margin-top:0">Любой MCP-клиент подключается к бизнесу: <span class="mono">POST ${esc(location.origin + c.endpoint)}</span> · ${esc(c.transport)}. Роль задаёт токен: customer — ${esc(c.auth.customer)}; owner — ${esc(c.auth.owner)}.</p>
+    <p class="mute">${esc(c.upstream)}. Только человеку (в MCP не выдаются): <span class="mono">${esc(c.human_only.join(', ') || '—')}</span>.</p>` +
+    ['customer','owner'].map(r => `<h3 style="font-size:13px">${r}: ${c.roles[r].length} инструментов</h3><table><tr><th>tools/list</th><th>аннотации</th><th>описание</th></tr>${c.roles[r].map(row).join('')}</table>`).join('');
+}
 async function loadBrief(refresh, llm){
   $('#brief').textContent = '…';
   try { const b = await api(`/api/${M.id}/briefing?refresh=${refresh?1:0}&llm=${llm?1:0}`); $('#brief').textContent = b.text + (b.by === 'llm' ? '\n\n(текст: LLM, числа проверены)' : ''); }

@@ -639,6 +639,41 @@ def disputes_export(merchant: str, case_id: str, format: str = "md"):
                     headers={"Content-Disposition": f'attachment; filename="{case_id}.md"'})
 
 
+@app.get("/api/{merchant}/dunning")
+def dunning_explain(merchant: str):
+    """Why each unpaid order gets (or does not get) a reminder right now: rules checked, decision, past touches."""
+    import datetime as dt
+    from .dunning import SmartDunning
+    k = kit(merchant)
+    sd = SmartDunning(k.c)
+    now = dt.datetime.now(dt.timezone.utc)
+    items = []
+    for o in k.c.store.orders():
+        if o["status"] != "awaiting_payment":
+            continue
+        d = sd.decide(o, now, k.autopilot.time_scale, dry=True)
+        items.append({"order_id": o["order_id"], "customer": o["customer"], "amount": o["amount"],
+                      "reminders_sent": o["reminders_sent"], "now": d.as_dict(),
+                      "history": (o.get("extra") or {}).get("dunning", [])})
+    return {"time_scale": k.autopilot.time_scale, "quiet_hours": list(sd.quiet), "channels": sd.channels,
+            "items": items[-15:]}
+
+
+@app.get("/api/{merchant}/mcp-server")
+def mcp_server_card(merchant: str):
+    """What any MCP client sees at /mcp/{merchant}: tools per role with annotations (read-only view)."""
+    from .agent import ROLE_TOOLS, TOOL_ANNOTATIONS
+    from .mcp_server import tool_list
+    kit(merchant)
+    hidden = sorted(k for k, v in TOOL_ANNOTATIONS.items() if v.get("human_only") or v.get("destructiveHint"))
+    return {"endpoint": f"/mcp/{merchant}", "transport": "Streamable HTTP, JSON-RPC 2.0",
+            "auth": {"customer": "без токена (анонимная сессия)", "owner": "Authorization: Bearer <токен из SAFEPAY_MCP_TOKENS>"},
+            "roles": {r: [{"name": t["name"], "annotations": t["annotations"], "description": t["description"][:120]}
+                          for t in tool_list(r)] for r in ("customer", "owner")},
+            "human_only": hidden,   # exist only as owner clicks in the approval gateway, never as tools
+            "upstream": "MCP ЮKassa (mcp.yookassa.ru) — вызывается только кодом runtime, не напрямую клиентом"}
+
+
 @app.get("/api/{merchant}/risk")
 def risk_overview(merchant: str):
     from .agent import risk_state

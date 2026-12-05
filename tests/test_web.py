@@ -113,3 +113,16 @@ def test_consent_page_and_cancel_endpoint(monkeypatch):
     assert client.post(f"/api/yoga_studio/subscriptions/{sid}/cancel", json={"customer": "intruder"}).status_code == 403
     c = client.post(f"/api/yoga_studio/subscriptions/{sid}/cancel", json={"customer": "sub-c"}).json()
     assert c["status"] == "canceled"
+
+
+def test_dunning_explain_and_mcp_server_card():
+    client.post("/api/yoga_studio/checkout", json={"customer": "dx", "items": [{"sku": "single", "qty": 1}]})
+    d = client.get("/api/yoga_studio/dunning").json()
+    assert "items" in d and d["channels"]
+    for it in d["items"]:
+        assert it["now"]["action"] in ("send", "wait", "stop") and it["now"]["rules"][0]["rule"] == "статус заказа"
+    c = client.get("/api/yoga_studio/mcp-server").json()
+    names = {t["name"] for t in c["roles"]["owner"]}
+    assert c["endpoint"] == "/mcp/yoga_studio" and "propose_refund" in names
+    assert all(not t["annotations"].get("destructiveHint") for r in c["roles"].values() for t in r)
+    assert {"approve_refund", "approve_payout"} <= set(c["human_only"])
