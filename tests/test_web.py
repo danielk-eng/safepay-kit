@@ -67,3 +67,8 @@ def test_x402_endpoint_requires_signed_agent():
     key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"safepay-demo-agent").digest())
     r = client.get("/x402/yoga_studio/trial", headers=sign_request(key, "demo-agent", "GET", "/x402/yoga_studio/trial"))
     assert r.status_code == 402 and r.json()["accepts"][0]["payer"] == "demo-agent"
+
+
+def test_webhook_rejects_unknown_source_ip():
+    r = client.post("/api/yoga_studio/webhooks/yookassa", json={"event": "payment.succeeded", "object": {"id": "x"}})
+    assert r.status_code == 403

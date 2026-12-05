@@ -249,14 +249,16 @@ class Commerce:
 
     def _on_event(self, ev: dict) -> None:
         order_id = ev.get("order_id")
-        if not order_id or not ev["type"].startswith("invoice."):
+        kind, _, status = ev["type"].partition(".")
+        if not order_id or kind not in ("invoice", "payment"):
             return
+        if kind == "payment" and status not in PAID:
+            return  # a canceled payment attempt does not close the invoice: the customer may retry
         order = self.store.get_order(order_id)
         if not order or order["status"] != "awaiting_payment":
             return
-        status = ev["type"].split(".", 1)[1]
         if status in PAID:
-            pid = (ev.get("data") or {}).get("payment_id")
+            pid = (ev.get("data") or {}).get("payment_id") or (ev["object_id"] if kind == "payment" else None)
             order = self._move(order, "completed", payment_id=pid)
             self.store.post(order_id, "capture", order["amount"], order.get("mandate_id"), ref=order["invoice_id"])
             self.store.audit("events", "invoice.paid", {"order_id": order_id, "source": ev["source"],

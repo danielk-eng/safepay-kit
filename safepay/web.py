@@ -216,6 +216,22 @@ async def sandbox_paid(merchant: str, order_id: str, req: Request):
     return {"ok": True, "sandbox": True, "order": k.c._public(k.c.store.get_order(order_id))}
 
 
+@app.post("/api/{merchant}/webhooks/yookassa")
+async def webhook(merchant: str, req: Request):
+    """YooKassa HTTP notifications. Source IP must be in YooKassa's published ranges (set
+    SAFEPAY_WEBHOOK_ANY_IP=1 only for local testing); the object is re-fetched through MCP."""
+    k = kit(merchant)
+    ip = (req.headers.get("x-real-ip") or req.headers.get("x-forwarded-for") or
+          (req.client.host if req.client else "")).split(",")[0].strip()
+    if not (os.environ.get("SAFEPAY_WEBHOOK_ANY_IP") == "1" or k.c.events.ip_allowed(ip)):
+        k.c.store.audit("guard", "webhook.rejected_ip", {"ip": ip[:45]})
+        raise HTTPException(403, "source not allowed")
+    try:
+        return k.c.events.handle_webhook(await req.json())
+    except Exception as e:  # YooKassa retries on non-2xx; a broken body must not loop forever
+        return JSONResponse({"accepted": False, "reason": type(e).__name__}, status_code=200)
+
+
 @app.post("/api/{merchant}/orders/{order_id}/resolve")
 async def resolve(merchant: str, order_id: str, req: Request):
     """Owner resolves an order stuck in `unknown`: attach the invoice id seen in the dashboard, or retry."""

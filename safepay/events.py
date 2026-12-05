@@ -75,6 +75,49 @@ class EventGateway:
                       {"amount": p.get("amount"), "description": p.get("description")})
         return items
 
+    # --- webhooks (never trusted: allowlisted source + re-GET through MCP) -------------
+    YOOKASSA_NETS = ("185.71.76.0/27", "185.71.77.0/27", "77.75.153.0/25", "77.75.156.11/32",
+                     "77.75.156.35/32", "77.75.154.128/25", "2a02:5180::/32")
+
+    @classmethod
+    def ip_allowed(cls, ip: str) -> bool:
+        import ipaddress
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            return False
+        return any(addr in ipaddress.ip_network(n) for n in cls.YOOKASSA_NETS)
+
+    def _order_for_payment(self, p: dict) -> dict | None:
+        inv = (p.get("invoice_details") or {}).get("id") or p.get("invoice_id")
+        order = self.store.order_by_invoice(inv) if inv else None
+        if order is None:
+            import re
+            m = re.search(r"SP-[0-9A-F]{6}", p.get("description") or "")
+            order = self.store.get_order(m.group(0)) if m else None
+        return order
+
+    def handle_webhook(self, body: dict) -> dict:
+        """YooKassa notification -> re-GET the object via MCP -> signed internal event.
+        The body is only a hint: status and amount come from the re-GET."""
+        obj = body.get("object") or {}
+        event = str(body.get("event", ""))
+        if not obj.get("id"):
+            return {"accepted": False, "reason": "no object id"}
+        if event.startswith("payment."):
+            p = self.mcp.call("get_payment", {"id": obj["id"]})
+            order = self._order_for_payment(p)
+            fresh = self.emit("webhook", "payment", p["id"], p.get("status", "?"),
+                              order["order_id"] if order else None,
+                              {"amount": p.get("amount"), "payment_id": p["id"]})
+            return {"accepted": True, "status": p.get("status"), "order_id": order and order["order_id"], "new": fresh}
+        if event.startswith("refund."):
+            r = self.mcp.call("get_refund", {"id": obj["id"]})
+            fresh = self.emit("webhook", "refund", r["id"], r.get("status", "?"), None,
+                              {"amount": r.get("amount"), "payment_id": r.get("payment_id")})
+            return {"accepted": True, "status": r.get("status"), "new": fresh}
+        return {"accepted": False, "reason": f"unsupported event {event[:40]}"}
+
     def simulate_paid(self, order: dict) -> bool:
         """Sandbox only: the test shop cannot pay invoices."""
         return self.emit("sandbox", "invoice", order["invoice_id"], "succeeded", order["order_id"],

@@ -217,3 +217,15 @@ def test_state_survives_restart(tmp_path, cfg):
     s2 = Store(db, cfg.merchant_id)   # new process / cold start
     assert s2.get_order(oid)["status"] == "completed"
     assert s2.get_mandate(m["id"]) and len(s2.ledger(order_id=oid)) == 2 and s2.verify_audit()
+
+
+def test_webhook_is_reverified_through_mcp(env):
+    oid = issued(env)
+    pay = env.mcp.pay_invoice(env.store.get_order(oid)["invoice_id"])
+    # forged body claims another status/amount: ignored, the re-GET decides
+    r = env.com.events.handle_webhook({"event": "payment.succeeded",
+                                       "object": {"id": pay["id"], "amount": {"value": "1.00"}}})
+    assert r["accepted"] and r["order_id"] == oid
+    assert env.store.get_order(oid)["status"] == "completed"
+    assert env.com.events.handle_webhook({"event": "payment.succeeded", "object": {"id": pay["id"]}})["new"] is False
+    assert env.com.events.ip_allowed("185.71.76.5") and not env.com.events.ip_allowed("8.8.8.8")
