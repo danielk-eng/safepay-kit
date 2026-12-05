@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
@@ -47,20 +48,31 @@ class Autopilot:
         # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
         self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
         self.last_tick: dt.datetime | None = None
+        self._polled: dict[str, float] = {}     # order_id -> monotonic time of the last invoice poll
         self.mandate_provider = None   # set by the Kit: returns the standing mandate the agent works under
 
     @property
     def store(self):
         return self.c.store
 
-    def tick(self) -> TickReport:
+    def tick(self, budget_s: float | None = None) -> TickReport:
+        """One pass. With ``budget_s`` (console polling on serverless) invoice polls stop once the time is up;
+        the least recently polled orders go first, so new invoices are seen at once and old ones in turn."""
         self.last_tick = self.now()
+        t0 = time.monotonic()
         rep = TickReport()
         for order in self.store.orders(status="authorized"):
             self.c.events.safe_poll(order)
-        for order in self.store.orders(status="awaiting_payment"):
+        waiting = self.store.orders(status="awaiting_payment")
+        if budget_s is not None:        # owner-released test invoices cannot be paid: not worth a poll per console refresh
+            waiting = [o for o in waiting if not (o.get("extra") or {}).get("cap_released")]
+        waiting.sort(key=lambda o: self._polled.get(o["order_id"], 0.0))
+        for order in waiting:
+            if budget_s is not None and time.monotonic() - t0 > budget_s:
+                break
             rep.checked += 1
             oid = order["order_id"]
+            self._polled[oid] = time.monotonic()
             try:
                 self.c.events.poll_invoice(order)
             except MCPError as e:

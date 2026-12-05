@@ -44,3 +44,23 @@ def test_demo_release_only_in_public_demo(monkeypatch):
     assert client.post("/api/yoga_studio/demo/release-unpaid", json={}).status_code in (401, 403)
     r = client.post("/api/yoga_studio/demo/release-unpaid", json={"pin": "4321"}).json()
     assert r["ok"] and Decimal(r["spent_today"]) >= 0
+
+
+def test_tick_budget_polls_least_recently_polled_first_and_skips_released(env):
+    from safepay.autopilot import Autopilot
+    ap = Autopilot(env.com)
+    polled = []
+    env.com.events.poll_invoice = lambda o: polled.append(o["order_id"]) or "pending"
+    ids = []
+    for i in range(4):
+        o = env.com.create_checkout(f"u{i}", [{"sku": "single", "qty": 1}], mandate_id=env.mandate["id"])
+        ids.append(o.data["order"]["order_id"] if hasattr(o, "data") else o.as_dict()["order"]["order_id"])
+        env.com.complete_checkout(ids[-1])
+    ap.tick(budget_s=0)                     # no time: nothing polled
+    assert polled == []
+    env.store.update_order(ids[0], extra={"cap_released": True})
+    ap.tick(budget_s=60)                    # released test invoice is skipped, the rest polled
+    assert ids[0] not in polled and set(polled) == set(ids[1:])
+    polled.clear()
+    ap.tick()                               # a full pass (tests, owner button) still polls everything
+    assert set(polled) == set(ids)

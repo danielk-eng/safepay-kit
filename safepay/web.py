@@ -360,6 +360,7 @@ async def chat(merchant: str, req: Request):
 
 
 AUTOPILOT_EVERY_S = int(os.environ.get("SAFEPAY_AUTOPILOT_EVERY_S", "20"))
+TICK_BUDGET_S = float(os.environ.get("SAFEPAY_TICK_BUDGET_S", "6"))    # console polling never waits longer on MCP polls
 
 
 def _maybe_tick(k) -> None:
@@ -368,7 +369,7 @@ def _maybe_tick(k) -> None:
     last = k.autopilot.last_tick
     if last is None or (dt.datetime.now(dt.timezone.utc) - last).total_seconds() >= AUTOPILOT_EVERY_S:
         try:
-            k.autopilot.tick()
+            k.autopilot.tick(budget_s=TICK_BUDGET_S)
             k.billing.tick()
             k.briefing.maybe_send()
         except Exception:  # never break the console because of a transient MCP error
@@ -487,7 +488,7 @@ async def sandbox_paid(merchant: str, order_id: str, req: Request):
         raise HTTPException(409, f"order is {o['status']}, expected awaiting_payment")
     k.c.store.audit(owner, "sandbox.simulate_paid", {"order_id": order_id, "invoice_id": o.get("invoice_id")})
     k.c.events.simulate_paid(o)
-    k.autopilot.tick()
+    k.autopilot.tick(budget_s=TICK_BUDGET_S)
     return {"ok": True, "sandbox": True, "order": k.c._public(k.c.store.get_order(order_id))}
 
 
