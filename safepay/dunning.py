@@ -138,7 +138,11 @@ class SmartDunning:
                          "касание": int(order["reminders_sent"]) + 1, "почему сейчас": d.why,
                          "осталось часов": round(left_h, 1) if left_h else None, "каналы": self.channels,
                          "желаемый тон": d.tone}
-                v = self.llm.json(DUNNING_SYSTEM, str(facts))
+                from concurrent.futures import ThreadPoolExecutor
+                ex = ThreadPoolExecutor(max_workers=1)
+                fut = ex.submit(self.llm.json, DUNNING_SYSTEM, str(facts))
+                ex.shutdown(wait=False)
+                v = fut.result(timeout=float(self.c.cfg.section("dunning").get("llm_timeout_s", 12)))
                 if v.get("channel") in self.channels:
                     d.channel = v["channel"]
                 txt = str(v.get("text") or "").strip()
