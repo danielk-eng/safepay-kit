@@ -26,7 +26,12 @@ from safepay.x402 import sign_request  # noqa: E402
 
 args = sys.argv[1:] + ["http://127.0.0.1:8000", "yoga_studio", "pass8", "2", "10500"][len(sys.argv[1:]):]
 base, merchant, sku, qty, budget = args[0].rstrip("/"), args[1], args[2], int(args[3]), Decimal(args[4])
-key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"safepay-demo-agent").digest())
+# Identity: the public demo key by default. SAFEPAY_AGENT_SEED/SAFEPAY_AGENT_KID override it — a fresh seed means
+# a fresh registry reputation (the demo key's history accrues across rehearsals). The key id must be allowlisted:
+# merchant yaml x402.agents or POST /api/{merchant}/agents/register by the owner.
+seed = os.environ.get("SAFEPAY_AGENT_SEED", "safepay-demo-agent")
+kid = os.environ.get("SAFEPAY_AGENT_KID", "demo-agent")
+key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(seed.encode()).digest())
 extra = {"x-vercel-protection-bypass": os.environ["VERCEL_BYPASS"]} if os.environ.get("VERCEL_BYPASS") else {}
 
 
@@ -34,7 +39,7 @@ def post(path: str, body: dict) -> dict:
     raw = json.dumps(body, ensure_ascii=False).encode()
     url = f"{base}{path}"
     d = body_digest(raw)
-    h = {**sign_request(key, "demo-agent", "POST", urlparse(url).path, payment=d), "Content-Digest": d,
+    h = {**sign_request(key, kid, "POST", urlparse(url).path, payment=d), "Content-Digest": d,
          "Idempotency-Key": uuid.uuid4().hex, "content-type": "application/json", **extra}
     h.pop("X-PAYMENT", None)
     r = httpx.post(url, content=raw, headers=h, timeout=90)
