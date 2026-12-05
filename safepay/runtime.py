@@ -39,8 +39,8 @@ def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigne
 
 
 def build_kit(merchant_path: str | None = None, db_path: str | None = None, live: bool | None = None,
-              llm=None) -> Kit:
-    cfg = load_config(merchant_path)
+              llm=None, cfg: MerchantConfig | None = None) -> Kit:
+    cfg = cfg or load_config(merchant_path)
     # Durable per-merchant state: Postgres (DATABASE_URL, schema per merchant) or SQLite file.
     store = store_for(cfg.merchant_id) if db_path is None else Store(db_path, cfg.merchant_id)
     if live is None:

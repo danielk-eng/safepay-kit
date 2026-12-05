@@ -67,7 +67,10 @@ def _dec(v, default: str) -> Decimal:
 
 def load_config(path: str | os.PathLike | None = None) -> MerchantConfig:
     path = Path(path or os.environ.get("SAFEPAY_MERCHANT", "merchants/yoga_studio.yaml"))
-    d = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return config_from_dict(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def config_from_dict(d: dict) -> MerchantConfig:
     m, pay, rem, ref = d["merchant"], d.get("payments", {}), d.get("reminders", {}), d.get("refunds", {})
     catalog = tuple(
         CatalogItem(

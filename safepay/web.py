@@ -39,13 +39,43 @@ def _rate_limit(req: Request) -> None:
     _hits[ip] = hits
 
 
+_registry = None
+
+
+def registry():
+    """Merchants onboarded through the API (#11), stored durably, no deploy needed."""
+    global _registry
+    if _registry is None:
+        from .onboarding import Registry
+        from .store import store_for
+        _registry = Registry(store_for("registry"))
+    return _registry
+
+
+def merchant_ids() -> list[str]:
+    try:
+        extra = sorted(registry().all())
+    except Exception:
+        extra = []
+    return list(MERCHANTS) + [m for m in extra if m not in MERCHANTS]
+
+
 def kit(merchant: str):
-    if merchant not in MERCHANTS:
-        raise HTTPException(404, "unknown merchant")
     with _lock:
-        if merchant not in _kits:
-            _kits[merchant] = build_kit(str(MERCHANTS[merchant]))
-        return _kits[merchant]
+        if merchant in _kits:
+            return _kits[merchant]
+    if merchant in MERCHANTS:
+        k = build_kit(str(MERCHANTS[merchant]))
+    else:
+        rec = registry().get(merchant) if len(merchant) <= 32 else None
+        if not rec:
+            raise HTTPException(404, "unknown merchant")
+        from .config import config_from_dict
+        # sandbox merchants never touch the real YooKassa token
+        k = build_kit(cfg=config_from_dict(rec["config"]), live=False if rec.get("sandbox") else None)
+        k.onboarded = rec
+    with _lock:
+        return _kits.setdefault(merchant, k)
 
 
 def _owner(req: Request, body: dict) -> str:
@@ -81,7 +111,7 @@ def tools():
 @app.get("/api/merchants")
 def merchants():
     out = []
-    for mid in MERCHANTS:
+    for mid in merchant_ids():
         k = kit(mid)
         out.append({"id": mid, "merchant_id": k.c.cfg.merchant_id, "name": k.c.cfg.name, "owner": k.c.cfg.owner_name,
                     "live": k.live,
@@ -298,6 +328,67 @@ async def webhook(merchant: str, req: Request):
         return k.c.events.handle_webhook(await req.json())
     except Exception as e:  # YooKassa retries on non-2xx; a broken body must not loop forever
         return JSONResponse({"accepted": False, "reason": type(e).__name__}, status_code=200)
+
+
+# --- merchant onboarding (#11) ------------------------------------------------------
+def _admin(req: Request) -> bool:
+    from .mcp_server import parse_tokens
+    import hmac
+    auth = req.headers.get("authorization", "")
+    if not auth.lower().startswith("bearer "):
+        return False
+    tok = auth[7:].strip()
+    return any(hmac.compare_digest(k, tok) and role == "owner" for k, (role, _s) in parse_tokens().items())
+
+
+@app.post("/api/onboarding/draft")
+async def onboarding_draft(req: Request):
+    """Plain-language description of the business -> config proposal (nothing is created)."""
+    _rate_limit(req)
+    from .onboarding import draft_from_description
+    b = await req.json()
+    llm = next((k.llm for k in _kits.values() if getattr(k, "llm", None)), None)
+    if llm is None and os.environ.get("LLM_API_KEY"):
+        from .llm import LLM
+        llm = LLM()
+    return draft_from_description(str(b.get("description", "")), llm)
+
+
+@app.post("/api/onboarding/validate")
+async def onboarding_validate(req: Request):
+    from .onboarding import OnboardingError, normalise, parse_config
+    b = await req.json()
+    try:
+        cfg = normalise(parse_config(b), sandbox=not _admin(req))
+    except OnboardingError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/onboarding/merchants")
+async def onboarding_create(req: Request):
+    """Connect a business: {slug, config | yaml}. Admin token -> live merchant; public demo -> sandbox."""
+    _rate_limit(req)
+    from .onboarding import OnboardingError, parse_config
+    b = await req.json()
+    admin = _admin(req)
+    if not admin and not public_demo():
+        raise HTTPException(401, "owner token required")
+    try:
+        rec = registry().add(str(b.get("slug", "")), parse_config(b), sandbox=not admin,
+                             by="admin" if admin else "public_demo", taken=set(merchant_ids()))
+    except OnboardingError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    k = kit(rec["slug"])
+    return {"ok": True, "slug": rec["slug"], "sandbox": rec["sandbox"], "name": k.c.cfg.name,
+            "mandate_id": k.mandate_id, "console": f"/?m={rec['slug']}",
+            "mcp": f"/mcp/{rec['slug']}", "acp": f"/acp/v1/{rec['slug']}/checkout_sessions"}
+
+
+@app.get("/api/onboarding/merchants")
+def onboarding_list():
+    return {"items": [{k: v[k] for k in ("slug", "sandbox", "created_at")} | {"name": v["config"]["merchant"]["name"]}
+                      for v in registry().all().values()]}
 
 
 # --- open agentic checkout API (#6) ------------------------------------------------
@@ -652,7 +743,7 @@ def metrics():
 def health():
     """Liveness + MCP contract verdict per merchant (cached, re-checked hourly)."""
     out = {}
-    for mid in MERCHANTS:
+    for mid in MERCHANTS:   # file-configured merchants; onboarded sandboxes use the fake MCP
         try:
             st = kit(mid).c.contract.state()
             out[mid] = {"status": st.get("status"), "checked_at": st.get("checked_at"),
