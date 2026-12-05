@@ -165,12 +165,12 @@ flowchart LR
 ## Торг агентов: цена по политике владельца
 
 ```bash
-python examples/buyer_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_studio single 3 2500
-#   round 1: I offer 2160 → shop: counter 2592.00
-#   round 2: I offer 2376 → shop: counter 2484.00   (лучшее и окончательное: −8% по политике за 3 шт.)
-#   round 3: I offer 2484.00 → shop: accepted
-# deal: 2484.00 ₽ (−8.0%), quote QT-… signed by the shop agent
-# checkout session … discount 216.00 → complete → счёт ЮKassa (MCP create_invoice) на 2484.00
+python examples/buyer_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_studio pass3 2 8200
+#   round 1: I offer 6880 → shop: counter 8385.00
+#   round 2: I offer 7632 → shop: counter 8170.00   (лучшее и окончательное: −5% по политике за 2 шт.)
+#   round 3: I offer 8170.00 → shop: accepted
+# deal: 8170.00 ₽ (−5.0%), quote QT-… signed by the shop agent
+# checkout session … discount 430.00 → complete → счёт ЮKassa (MCP create_invoice) на 8170.00
 ```
 
 Политика в YAML бизнеса (`negotiation:`): `tiers` (скидка от количества), `max_discount_pct`, `exclude`, `max_rounds`, `quote_ttl_minutes`. Цену считает код; модель в чате только передаёт ответ инструмента `negotiate_price`. Ценовое предложение (`safepay.quote.1`) подписано ключом агента магазина и связано с покупателем, составом, сроком и хешем политики; чекаут проверяет подпись, покупателя, состав, срок, одноразовость и нижнюю границу по **текущей** политике.
@@ -196,6 +196,22 @@ python examples/buyer_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_stu
 7. **Отмена.** `POST /api/{m}/subscriptions/{id}/cancel` — сам подписчик (чужой получит 403) или владелец; правило отзывается.
 8. **Спор** «списание после отмены» получает в пакет доказательств эту цепочку.
 
+## Данные бизнесов: по открытым данным реальных бизнесов
+
+Каталоги, цены, акции и правила возврата двух демо-бизнесов построены по открытым данным реальных бизнесов (сверено на сайтах 05.12.2026). Это не наши пилоты; названия в демо вымышленные.
+
+- `merchants/yoga_studio.yaml` — сеть студий YOGI ROOM, https://yogiroom.ru/moskovskiy: пробное 800 ₽ (бесплатно при покупке абонемента в день первого занятия), абонементы 3/5/10/20/30 занятий = 4300/6500/11 500/20 100/27 900 ₽, утренний −10%, день рождения ±неделя −15%, продление без перерыва −10%.
+- `merchants/online_school.yaml` — SMOLNIKOV ACADEMY, https://academy.smolnikov.pro и оферта https://academy.smolnikov.pro/offer/ (§6 «Возврат и отмена»): подписка «Все курсы» 2500 / 6750 / 12 750 ₽ за 1 / 3 / 6 мес, курс навсегда 9800 ₽; самозанятый, чек НПД через «Мой налог».
+
+Чего на страницах нет, помечено в YAML как наше допущение: суммирование акций (берётся одна наибольшая), правила возврата студии (по ОЗПП ст. 32), политика торга.
+
+Регрессионные тесты и прежний eval идут на замороженных синтетических бизнесах `tests/fixtures/merchants/`; правила реальных бизнесов покрыты `tests/test_pricing.py`, `tests/test_refund_policy.py` и eval `extended.real_rules` (оракул по тексту страниц).
+
+## Акции и возвраты по правилам бизнеса — считает код
+
+- **Акции** (`promotions:` в YAML, `safepay/pricing.py`): `option` (покупатель выбрал утренний вариант), `birthday` (±N дней от дня рождения из анкеты), `renewal` (текущий абонемент ещё действует), `free_with` (первое посещение: позиция бесплатна вместе с абонементом). Одна скидка на позицию — наибольшая. Факты берутся из записей бизнеса: анкета `POST /api/{m}/profiles/{customer}` (владелец/CRM), история оплат; слова клиента в чате скидку не дают. Предпросмотр цены: `POST /api/{m}/price`.
+- **Возврат по оферте** (`refunds.policy`, `safepay/refund_policy.py`): ≤ `full_days` дней и ≤ `full_max_progress_pct`% уроков — полностью; иначе подписка пропорционально неиспользованным дням, курс — непройденным урокам. Прогресс приходит из LMS: `POST /api/{m}/lms/{order_id}`. Сумму в заявке владельцу ставит код; LLM только объясняет и не может её поменять. Запрос клиента: чат или `POST /api/{m}/refunds`.
+
 ## Как развернуть в своём бизнесе
 
 Бизнес — это YAML-файл, без изменений кода. В репозитории примеры: йога-студия, онлайн-школа, маркетплейс мастеров.
@@ -203,13 +219,14 @@ python examples/buyer_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_stu
 ```yaml
 merchant: {id: code-school, name: Онлайн-школа «Код с нуля», tone: дружелюбно, на «ты»}
 catalog:
-  - {sku: python-basic, title: Курс «Python с нуля», price: "14900.00", aliases: [питон]}
-payments: {invoice_ttl_hours: 72, max_order_amount: "40000.00", daily_cap: "500000.00"}
+  - {sku: course-seo, title: Курс «SEO с нуля» — навсегда, price: "9800.00", aliases: [seo]}
+payments: {invoice_ttl_hours: 72, max_order_amount: "60000.00", daily_cap: "500000.00"}
 reminders: {after_minutes: [120, 1440], reissue_expired: true}
 refunds:
-  window_days: 14
+  window_days: 400
+  policy: {kind: progress_or_period, full_days: 14, full_max_progress_pct: 30}
   rules: |
-    - Курс: полный возврат в течение 14 дней, если пройдено не больше 2 уроков.
+    - 14 дней с момента оплаты — полный возврат, если пройдено не больше 30% уроков.
 agent_mandate: {budget: "150000.00", max_per_order: "15000.00", hours: 168}
 ```
 
@@ -274,7 +291,7 @@ pytest -q                       # тесты, без сети
 python eval/run_eval.py         # метрики, без сети
 ```
 
-Без `YOOKASSA_MCP_TOKEN` приложение работает на эмуляторе MCP. LLM — любая OpenAI-совместимая (`LLM_BASE_URL`, `LLM_MODEL`); по умолчанию бесплатная модель через TokenRouter.
+Без `YOOKASSA_MCP_TOKEN` приложение работает на эмуляторе MCP. LLM — любая OpenAI-совместимая (`LLM_BASE_URL`, `LLM_MODEL`); по умолчанию бесплатная модель через TokenRouter; для 152-ФЗ — `LLM_PROVIDER=gigachat` (Cloud.ru) или `yandexgpt`.
 
 ## Безопасность
 
@@ -291,6 +308,9 @@ python eval/run_eval.py         # метрики, без сети
 - Кошелёк покупателя: ключ Ed25519 создаётся в браузере (WebCrypto) и не покидает его; сервер хранит только публичный ключ. Мандат покупателя ограничивает сумму, число заказов и срок; заказ сверх него требует подтверждения подписью.
 - Выплаты продавцам и возвраты идут только через approval gateway.
 - В публичном демо действия владельца открыты; для реального бизнеса задайте `SAFEPAY_OWNER_PIN`.
+- **MCP-токен ≠ REST-ключ.** `YOOKASSA_MCP_TOKEN` — только для MCP ЮKassa; REST использует только `YOOKASSA_SHOP_ID` + `YOOKASSA_SECRET_KEY` (`test_…`/`live_…`). REST-клиент отклоняет MCP-токен, один MCP-токен не включает живой REST (`tests/test_token_separation.py`).
+- **152-ФЗ.** Платёжные данные к нам не попадают (оплата на странице ЮKassa); в LLM уходят текст диалога, каталог и результаты инструментов, никогда — ключи, токены и подписи; суммы считает код. Модель меняется одной переменной: `LLM_PROVIDER=gigachat` (Cloud.ru Foundation Models) или `yandexgpt`.
+- **Сбой LLM.** Ретраи с паузой (`LLM_MAX_RETRIES`), таймаут 60 с; без модели денежные пути работают, решения по деньгам — код и владелец.
 
 ## Лицензия
 

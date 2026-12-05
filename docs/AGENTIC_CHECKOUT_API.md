@@ -36,7 +36,7 @@ An agent can only see its own sessions. Another agent's session returns 404.
 ```bash
 B=https://<host>/acp/v1/online_school/checkout_sessions
 curl -s $B -H 'Idempotency-Key: k1' -H 'content-type: application/json' \
-  -d '{"items":[{"id":"sql-mini","quantity":1}],"buyer":{"email":"buyer@example.com"}}'
+  -d '{"items":[{"id":"course-seo","quantity":1}],"buyer":{"email":"buyer@example.com"}}'
 curl -s $B/cs_SP-XXXXXX/complete -H 'Idempotency-Key: k2' -H 'content-type: application/json' \
   -d '{"payment_data":{"method":"invoice"}}'
 ```
