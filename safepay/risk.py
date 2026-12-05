@@ -40,6 +40,8 @@ def channel_of(customer: str) -> str:
         return customer
     if customer.startswith("acp:"):
         return ":".join(customer.split(":")[:2])        # acp:<agent>
+    if customer.startswith(("sig.", "tok.", "demo:")):
+        return "api:" + customer.split(":", 1)[0]       # public checkout API, per calling agent
     if customer.startswith("mcp-"):
         return "mcp"
     return "chat"

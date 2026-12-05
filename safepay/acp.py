@@ -87,7 +87,8 @@ def authenticate(com: Commerce, method: str, path: str, headers: Mapping[str, st
             if hmac.compare_digest(known, tok):
                 return f"tok.{subject}"
         raise AcpError(401, "bad_token", "unknown bearer token")
-    if not com.cfg.section("acp").get("allow_anonymous", True):
+    import os
+    if not com.cfg.section("acp").get("allow_anonymous", True) or os.environ.get("SAFEPAY_PUBLIC_DEMO", "0") != "1":
         raise AcpError(401, "auth_required", "agent signature or bearer token required")
     return "anon"
 

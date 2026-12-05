@@ -97,18 +97,69 @@ def feed(merchant: str):
     return {"merchant": k.c.cfg.merchant_id, "currency": k.c.cfg.currency, "items": k.c.product_feed()}
 
 
+def public_demo() -> bool:
+    """Unsigned agent calls are allowed only in the explicitly labelled public demo mode."""
+    return os.environ.get("SAFEPAY_PUBLIC_DEMO", "0") == "1"
+
+
+def _durable_rate_limit(req: Request, k, bucket: str, per_min: int) -> None:
+    """Rate limit that survives serverless instances (counter in the merchant store)."""
+    import time
+    ip = (req.headers.get("x-forwarded-for") or (req.client.host if req.client else "?")).split(",")[0].strip()[:45]
+    key = f"rl:{bucket}:{ip}:{int(time.time() // 60)}"
+    n = int(k.c.store.kv_get(key, 0) or 0) + 1
+    k.c.store.kv_put(key, n)
+    if n > per_min:
+        raise HTTPException(429, "слишком много запросов, подождите минуту")
+
+
+def _api_agent(req: Request, k, raw: bytes) -> str:
+    """Same identity layer as x402/ACP: Ed25519 signature over the body digest, or a bearer token.
+    Unsigned -> only in public demo mode, and such orders are tagged demo:."""
+    from .acp import AcpError, authenticate
+    try:
+        who = authenticate(k.c, req.method, req.url.path, req.headers, raw)
+    except AcpError as e:
+        raise HTTPException(e.status, e.message)
+    if who == "anon":
+        if not public_demo():
+            raise HTTPException(401, "agent signature (X-Agent-*) or bearer token required")
+        return "demo"
+    return who
+
+
 @app.post("/api/{merchant}/checkout")
 async def api_checkout(merchant: str, req: Request):
-    """Agent-to-merchant checkout API: {customer, items, idempotency_key} -> order."""
-    b = await req.json()
+    """Agent-to-merchant checkout API: {customer, items, idempotency_key} -> order.
+    The order is bound to the calling agent: customer = "<agent>:<customer>"."""
     k = kit(merchant)
-    r = k.c.create_checkout(str(b["customer"])[:64], b["items"], b.get("idempotency_key"), k.mandate_id)
-    return r.as_dict()
+    _durable_rate_limit(req, k, "checkout", int(os.environ.get("SAFEPAY_API_RATE_PER_MIN", "20")))
+    raw = await req.body()
+    agent = _api_agent(req, k, raw)
+    try:
+        b = json.loads(raw or b"{}")
+        items = b["items"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        raise HTTPException(400, "body must be JSON with items")
+    cust = f"{agent}:{str(b.get('customer') or 'guest')[:40]}"
+    idem = f"{agent}:{b['idempotency_key']}"[:120] if b.get("idempotency_key") else None
+    from .commerce import CheckoutError
+    try:
+        r = k.c.create_checkout(cust, items, idem, k.mandate_id)
+    except CheckoutError as e:
+        raise HTTPException(400, str(e))
+    return {**r.as_dict(), "mode": "public_demo" if agent == "demo" else "agent"}
 
 
 @app.post("/api/{merchant}/checkout/{order_id}/complete")
-def api_complete(merchant: str, order_id: str):
-    return kit(merchant).c.complete_checkout(order_id).as_dict()
+async def api_complete(merchant: str, order_id: str, req: Request):
+    k = kit(merchant)
+    _durable_rate_limit(req, k, "complete", int(os.environ.get("SAFEPAY_API_RATE_PER_MIN", "20")))
+    agent = _api_agent(req, k, await req.body())
+    o = k.c.store.get_order(order_id)
+    if not o or not o["customer"].startswith(agent + ":"):
+        raise HTTPException(404, "order not found")          # an agent can only complete its own orders
+    return {**k.c.complete_checkout(order_id).as_dict(), "mode": "public_demo" if agent == "demo" else "agent"}
 
 
 @app.post("/api/{merchant}/chat")

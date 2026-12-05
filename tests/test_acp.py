@@ -6,6 +6,7 @@ import uuid
 
 os.environ.pop("YOOKASSA_MCP_TOKEN", None)
 os.environ.pop("LLM_API_KEY", None)
+os.environ["SAFEPAY_PUBLIC_DEMO"] = "1"
 os.environ.setdefault("SAFEPAY_DB_DIR", tempfile.mkdtemp(prefix="safepay-test-"))
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: E402
