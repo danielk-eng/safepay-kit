@@ -276,6 +276,33 @@ def x402_resource(merchant: str, sku: str, req: Request):
     return JSONResponse(requirements(k.c, client, sku, k.mandate_id), status_code=402)
 
 
+@app.post("/mcp/{merchant}")
+async def mcp_endpoint(merchant: str, req: Request):
+    """SafePay MCP server (Streamable HTTP, JSON responses). Role comes from the bearer token."""
+    from .mcp_server import handle, resolve_role
+    _rate_limit(req)
+    k = kit(merchant)
+    ra = resolve_role(req.headers.get("authorization"), req.headers.get("mcp-session-id") or
+                      (req.client.host if req.client else None))
+    if ra is None:
+        raise HTTPException(401, "invalid token")
+    role, actor = ra
+    body = await req.json()
+    msgs = body if isinstance(body, list) else [body]
+    out = [r for r in (handle(k, role, actor, m) for m in msgs) if r is not None]
+    if not out:
+        return Response(status_code=202)
+    import uuid
+    headers = {"mcp-session-id": req.headers.get("mcp-session-id") or uuid.uuid4().hex}
+    return JSONResponse(out if isinstance(body, list) else out[0], headers=headers)
+
+
+@app.get("/mcp/{merchant}")
+def mcp_get(merchant: str):
+    """No server-initiated stream: this server answers with JSON only."""
+    return Response(status_code=405, headers={"allow": "POST"})
+
+
 @app.get("/api/mcp/tools")
 def mcp_tools():
     k = kit(next(iter(MERCHANTS)))

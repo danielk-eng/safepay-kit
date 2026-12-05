@@ -1,0 +1,52 @@
+import os
+import tempfile
+
+os.environ.pop("YOOKASSA_MCP_TOKEN", None)
+os.environ.pop("LLM_API_KEY", None)
+os.environ.setdefault("SAFEPAY_DB_DIR", tempfile.mkdtemp(prefix="safepay-mcp-"))
+os.environ["SAFEPAY_MCP_TOKENS"] = "owner-tok:owner:olga,bot-tok:customer:shop-bot"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from safepay.web import app  # noqa: E402
+
+c = TestClient(app)
+
+
+def rpc(method, params=None, tok=None, mid=1):
+    h = {"authorization": f"Bearer {tok}"} if tok else {}
+    return c.post("/mcp/yoga_studio", json={"jsonrpc": "2.0", "id": mid, "method": method, "params": params or {}},
+                  headers=h)
+
+
+def test_initialize_and_annotated_tools():
+    r = rpc("initialize", {"protocolVersion": "2025-03-26"}).json()["result"]
+    assert r["protocolVersion"] == "2025-03-26" and r["capabilities"]["tools"] is not None
+    tools = rpc("tools/list").json()["result"]["tools"]
+    names = {t["name"] for t in tools}
+    assert "create_checkout" in names and "propose_refund" not in names       # customer role
+    assert all(not t["annotations"].get("destructiveHint") for t in tools)
+    assert next(t for t in tools if t["name"] == "search_catalog")["annotations"]["readOnlyHint"] is True
+
+
+def test_owner_token_gets_owner_tools_and_bad_token_rejected():
+    names = {t["name"] for t in rpc("tools/list", tok="owner-tok").json()["result"]["tools"]}
+    assert {"propose_refund", "daily_report"} <= names and "approve_refund" not in names
+    assert rpc("tools/list", tok="nope").status_code == 401
+
+
+def test_customer_checkout_over_mcp_is_guarded():
+    r = rpc("tools/call", {"name": "create_checkout", "arguments": {"items": [{"sku": "single"}]}}, tok="bot-tok")
+    out = r.json()["result"]["structuredContent"]
+    oid = out["order"]["order_id"]
+    assert out["order"]["amount"] == "900.00" and out["order"]["customer"] == "shop-bot"
+    done = rpc("tools/call", {"name": "complete_checkout", "arguments": {"order_id": oid}}, tok="bot-tok").json()
+    assert done["result"]["structuredContent"]["status"] == "awaiting_payment"
+    denied = rpc("tools/call", {"name": "propose_refund", "arguments": {}}, tok="bot-tok").json()["result"]
+    assert denied["isError"]
+
+
+def test_resources_and_notifications():
+    assert c.post("/mcp/yoga_studio", json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
+    res = rpc("resources/read", {"uri": "safepay://lotus-yoga/policy"}).json()["result"]
+    assert "Абонемент" in res["contents"][0]["text"]
