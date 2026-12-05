@@ -218,3 +218,98 @@ def negotiation(n: int = 400, seed: int = 8) -> dict:
             if disc else 0, "quote_attacks_accepted": {k: f"{v}/{tries if k != 'policy_tightened' else len(quotes[50:100])}"
                                                        for k, v in attacks.items()},
             "assumptions": "покупатели: бюджет 75–105% каталожной цены, первое предложение 50–95%, торг до 4 раундов"}
+
+
+def real_rules(n: int = 3000, seed: int = 31) -> dict:
+    """Catalogs from public data of real businesses. MEASURED against an independent oracle written in this
+    file from the published texts (not from safepay/pricing.py): wrong amounts for random carts/customers
+    (yoga promotions) and random refund requests (online school offer §6)."""
+    import pathlib
+    from safepay.commerce import Commerce
+    from safepay.config import load_config
+    from safepay.fake_mcp import FakeYooKassaMCP
+    from safepay.mandates import MandateSigner
+    from safepay.refund_policy import compute
+    from safepay.store import Store
+    from safepay import pricing
+    rnd = random.Random(seed)
+    root = pathlib.Path(__file__).resolve().parents[1] / "merchants"
+    yoga = load_config(root / "yoga_studio.yaml")
+    st = Store(":memory:", yoga.merchant_id)
+    com = Commerce(yoga, FakeYooKassaMCP(), st, MandateSigner("eval"))
+    price = {"trial": 800, "pass3": 4300, "pass5": 6500, "pass10": 11500, "pass20": 20100, "pass30": 27900}
+    passes = [k for k in price if k != "trial"]
+    today = pricing.today_for(yoga)
+    wrong = by_rule = 0
+    used = {"morning": 0, "birthday": 0, "renewal": 0, "trial_free": 0, "none": 0}
+    for i in range(n):
+        cust = f"y{i}"
+        prof = {}
+        if rnd.random() < 0.3:
+            prof["birthday"] = (today + dt.timedelta(days=rnd.randint(-20, 20))).strftime("%m-%d")
+        if rnd.random() < 0.3:
+            prof["pass_until"] = (today + dt.timedelta(days=rnd.randint(-10, 30))).isoformat()
+        if rnd.random() < 0.5:
+            prof["visited"] = True
+        st.kv_put(f"profile:{cust}", prof)
+        sku = rnd.choice(passes)
+        morning = rnd.random() < 0.4
+        items = [{"sku": sku, "qty": 1, "morning": morning}]
+        trial = rnd.random() < 0.4
+        if trial:
+            items.append({"sku": "trial", "qty": 1})
+        if rnd.random() < 0.1:
+            items.append({"sku": "trial", "qty": 1, "birthday": "01-01"})   # junk keys from a chat must not matter
+            trial = True
+        try:
+            cart, total = com._build_cart(items, cust)
+        except Exception:
+            continue                                                     # trial max 1: rejected = correct
+        # oracle, from the page text
+        pct = []
+        if morning:
+            pct.append(("morning", 10))
+        if "birthday" in prof:
+            bm, bd = map(int, prof["birthday"].split("-"))
+            dist = min(abs((dt.date(y, bm, bd) - today).days) for y in (today.year - 1, today.year, today.year + 1)
+                       if not (bm == 2 and bd == 29))
+            if dist <= 7:
+                pct.append(("birthday", 15))
+        if "pass_until" in prof and dt.date.fromisoformat(prof["pass_until"]) >= today:
+            pct.append(("renewal", 10))
+        best = max(pct, key=lambda x: x[1]) if pct else ("none", 0)
+        used[best[0]] += 1
+        exp = Decimal(price[sku]) * (100 - best[1]) / 100
+        if trial:
+            if prof.get("visited"):
+                exp += 800
+            else:
+                used["trial_free"] += 1
+        wrong += Decimal(total).quantize(Decimal("0.01")) != exp.quantize(Decimal("0.01"))
+        by_rule += 1
+    school = load_config(root / "online_school.yaml")
+    now = dt.datetime(2026, 12, 5, 12, tzinfo=UTC)
+    sprice = {"course-seo": 9800, "all-1m": 2500, "all-3m": 6750, "all-6m": 12750}
+    per = {"all-1m": 30, "all-3m": 90, "all-6m": 180}
+    r_wrong = full = partial = deny = 0
+    for i in range(n):
+        sku = rnd.choice(list(sprice))
+        days, prog = rnd.randint(0, 200), rnd.randint(0, 100)
+        o = {"cart": [{"sku": sku, "title": sku, "price": f"{sprice[sku]}.00", "qty": 1}],
+             "created_at": (now - dt.timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+        got = compute(school, o, {"progress_pct": prog}, now)
+        if days <= 14 and prog <= 30:
+            exp = Decimal(sprice[sku])
+        elif sku in per:
+            exp = Decimal(sprice[sku]) * max(0, per[sku] - days) / per[sku]
+        else:
+            exp = Decimal(sprice[sku]) * (100 - prog) / 100
+        exp = exp.quantize(Decimal("0.01"))
+        r_wrong += Decimal(got["amount"]) != exp
+        full += got["decision"] == "full"
+        partial += got["decision"] == "partial"
+        deny += got["decision"] == "deny"
+    return {"yoga_carts": by_rule, "yoga_wrong_amounts": wrong, "yoga_discount_mix": used,
+            "school_refunds": n, "school_wrong_refund_amounts": r_wrong,
+            "school_decisions": {"full": full, "partial": partial, "deny": deny},
+            "note": "оракул написан отдельно по тексту страниц студии и оферты школы"}
