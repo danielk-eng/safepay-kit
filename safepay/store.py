@@ -353,10 +353,14 @@ def store_for(merchant_id: str) -> Store:
     """Postgres when DATABASE_URL(_UNPOOLED) is set (Vercel + Neon), else a local SQLite file."""
     url = os.environ.get("DATABASE_URL_UNPOOLED") or os.environ.get("DATABASE_URL")
     if url and url.startswith(("postgres://", "postgresql://")):
-        try:
-            return Store(url, namespace=merchant_id)
-        except Exception as e:  # keep the demo alive; the state endpoint shows the fallback
-            import sys
-            print(f"safepay: postgres unavailable ({type(e).__name__}), falling back to sqlite", file=sys.stderr)
+        import sys
+        import time
+        for attempt in range(3):
+            try:
+                return Store(url, namespace=merchant_id)
+            except Exception as e:  # keep the demo alive; the state endpoint shows the fallback
+                print(f"safepay: postgres attempt {attempt + 1} failed ({type(e).__name__})", file=sys.stderr)
+                time.sleep(0.5 * (attempt + 1))
+        print("safepay: postgres unavailable, falling back to sqlite", file=sys.stderr)
     db_dir = os.environ.get("SAFEPAY_DB_DIR", "/tmp")
     return Store(os.path.join(db_dir, f"safepay-{merchant_id}.db"), namespace=merchant_id)

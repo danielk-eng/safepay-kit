@@ -12,6 +12,9 @@ import threading
 from typing import Any, Iterable
 
 
+DDL_LOCK = 7_402_026
+
+
 class DB:
     def __init__(self, url: str, namespace: str):
         self.url = url
@@ -29,7 +32,9 @@ class DB:
         import psycopg
         from psycopg.rows import dict_row
         self._conn = psycopg.connect(self.url, autocommit=True, row_factory=dict_row, connect_timeout=25)
-        self._conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
+        with self._conn.transaction():  # concurrent cold starts race on CREATE SCHEMA: serialize DDL
+            self._conn.execute("SELECT pg_advisory_xact_lock(%s)", (DDL_LOCK,))
+            self._conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
         self._conn.execute(f'SET search_path TO "{self.schema}"')
 
     @property
@@ -58,8 +63,15 @@ class DB:
         return sql.replace("?", "%s")
 
     def script(self, ddl: str) -> None:
+        stmts = [s.strip() for s in ddl.split(";") if s.strip()]
         with self._lock:
-            for stmt in [s.strip() for s in ddl.split(";") if s.strip()]:
+            if self.pg:
+                with self._conn.transaction():
+                    self._conn.execute("SELECT pg_advisory_xact_lock(%s)", (DDL_LOCK,))
+                    for stmt in stmts:
+                        self._conn.execute(self._sql(stmt))
+                return
+            for stmt in stmts:
                 self._run(self._sql(stmt), ())
 
     def execute(self, sql: str, args: Iterable[Any] = ()) -> int:

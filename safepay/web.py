@@ -161,7 +161,8 @@ def state(merchant: str):
             "events": [{x: e[x] for x in ("received_at", "source", "object_type", "object_id", "status", "order_id")}
                        for e in s.events(30)],
             "ledger": s.ledger()[-30:],
-            "storage": s.db.kind,
+            "storage": s.db.kind + (" (fallback: postgres unavailable)" if s.db.kind != "postgres" and
+                                    os.environ.get("DATABASE_URL") else ""),
             "audit": s.audit_log(40), "audit_ok": s.verify_audit(), "live": k.live,
             "mcp_calls": [{"tool": c.tool, "ok": c.ok, "ms": c.ms} for c in getattr(k.c.mcp, "calls", [])[-20:]
                           if hasattr(c, "tool")]}
