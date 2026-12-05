@@ -141,7 +141,7 @@ def test_notification_link_get_never_decides_post_does():
     u = urlparse(card["links"]["approve"])
     page = client.get(u.path + "?" + u.query)
     assert page.status_code == 200 and "<form" in page.text
-    assert client.get(f"/api/yoga_studio/state").json()["approvals"][-1]["status"] == "pending"
+    assert client.get("/api/yoga_studio/state").json()["approvals"][-1]["status"] == "pending"
     q = dict(x.split("=") for x in u.query.split("&"))
     ok = client.post(u.path, data=q, headers={"accept": "application/json"})
     assert ok.status_code == 200 and ok.json()["status"] == "awaiting_payment"

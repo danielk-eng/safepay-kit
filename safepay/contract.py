@@ -55,7 +55,7 @@ def check_tools(tools: list[dict]) -> dict:
     return {"status": "ok" if write_ok and reads_ok else "degraded" if write_ok else "write_blocked",
             "write_ok": write_ok, "reads_ok": reads_ok, "tools": out,
             "server_tools": sorted(n for n in by if n),
-            "checked_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+            "checked_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
 
 
 class ContractGuard:
@@ -64,7 +64,7 @@ class ContractGuard:
 
     def state(self, refresh: bool = False) -> dict:
         cur = self.store.kv_get(KV)
-        fresh = cur and (dt.datetime.now(dt.timezone.utc) -
+        fresh = cur and (dt.datetime.now(dt.UTC) -
                          dt.datetime.fromisoformat(cur["checked_at"].replace("Z", "+00:00"))).total_seconds() < self.ttl
         if cur and fresh and not refresh:
             return cur
@@ -73,7 +73,7 @@ class ContractGuard:
         except Exception as e:  # unreachable: keep the last known verdict, flag it
             res = dict(cur) if cur else {"status": "unknown", "write_ok": True, "reads_ok": True, "tools": {}}
             res["last_error"] = f"tools/list failed: {type(e).__name__}"
-            res["checked_at"] = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            res["checked_at"] = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
             self.store.kv_put(KV, res)
             return res
         if not cur or cur.get("status") != res["status"]:

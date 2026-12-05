@@ -34,7 +34,7 @@ class Analytics:
     def __init__(self, commerce, billing=None, now=None):
         self.c = commerce
         self.billing = billing
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
 
     # --- data helpers ---------------------------------------------------------
     def _orders(self, days: int) -> list[dict]:

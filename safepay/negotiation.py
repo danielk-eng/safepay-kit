@@ -29,7 +29,7 @@ from decimal import ROUND_CEILING, Decimal
 
 from .commerce import CheckoutError
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 CENT = Decimal("0.01")
 
 

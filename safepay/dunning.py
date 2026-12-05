@@ -23,7 +23,7 @@ DUNNING_SYSTEM = """Ты пишешь короткое напоминание о
 
 
 def _parse(s: str) -> dt.datetime:
-    return dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC)
 
 
 @dataclass
@@ -69,7 +69,7 @@ class SmartDunning:
         nxt = local.replace(hour=end, minute=5, second=0, microsecond=0)
         if nxt <= local:
             nxt += dt.timedelta(days=1)
-        return nxt.astimezone(dt.timezone.utc)
+        return nxt.astimezone(dt.UTC)
 
     def habit_hour(self, customer: str) -> int | None:
         hours = []
@@ -141,7 +141,7 @@ class SmartDunning:
                 target += dt.timedelta(days=1)
             rule("привычное время оплат клиента", "wait", f"обычно около {habit}:00, сейчас {local:%H:%M}")
             return out(DunningDecision("wait", [f"клиент обычно платит около {habit}:00 — подождём"],
-                                       target.astimezone(dt.timezone.utc)))
+                                       target.astimezone(dt.UTC)))
         else:
             why.append(f"прошло {age_min:.0f} мин с выставления, касание {n + 1} из {self.max_touches}")
         rule("привычное время оплат клиента", "fired" if habit is not None and abs(local.hour - habit) <= 2 else "no",

@@ -16,7 +16,7 @@ import base64
 import datetime as dt
 import hashlib
 import time
-from typing import Callable
+from collections.abc import Callable
 
 PAID = {"completed", "refunded", "partially_refunded"}
 UNPAID_END = {"expired", "canceled"}
@@ -161,7 +161,7 @@ class Registry:
             level = "new"
         return {"fp": fp, "level": level, "businesses": len(rec["businesses"]), "per_business": per,
                 "totals": tot, "unpaid_ratio": round(ratio, 3), "blocked_by": rec["blocked_by"],
-                "signals": signals, "first_seen": dt.datetime.fromtimestamp(rec["first_seen"], dt.timezone.utc)
+                "signals": signals, "first_seen": dt.datetime.fromtimestamp(rec["first_seen"], dt.UTC)
                 .strftime("%Y-%m-%dT%H:%M:%SZ")}
 
     def overview(self, com=None) -> list[dict]:

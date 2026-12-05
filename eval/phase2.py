@@ -11,7 +11,7 @@ from urllib.parse import parse_qs, urlparse
 
 from eval.extended import _env
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def _pending(com, m, cust, qty=3):
@@ -404,7 +404,7 @@ def kya(agents: int = 120, orders_per_agent: int = 8, seed: int = 53) -> dict:
         reg = reg_cls(Store(), velocity_per_min=10 ** 6)
         K.set_registry(reg)
         coms = []
-        clock = [dt.datetime.now(dt.timezone.utc)]
+        clock = [dt.datetime.now(dt.UTC)]
         for stem in ("yoga_studio", "online_school"):
             cfg = dataclasses.replace(load_config(root / f"{stem}.yaml"), daily_cap=Decimal("1000000000"))
             signer = MandateSigner("eval")

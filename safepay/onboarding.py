@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
-import json
 import re
 from decimal import Decimal, InvalidOperation
 
@@ -126,7 +125,7 @@ class Registry:
             raise OnboardingError("лимит демо-магазинов исчерпан")
         cfg = normalise(config, sandbox=sandbox)
         rec = {"slug": slug, "config": cfg, "sandbox": sandbox, "created_by": by,
-               "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+               "created_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         self.store.kv_put(f"merchant:{slug}", rec)
         self.store.audit(by, "merchant.onboarded", {"slug": slug, "merchant_id": cfg["merchant"]["id"],
                                                     "sandbox": sandbox, "skus": len(cfg["catalog"])})

@@ -12,7 +12,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Any, Callable
+from collections.abc import Callable
 
 from .autopilot import Autopilot
 from .commerce import CheckoutError, Commerce
@@ -560,7 +560,7 @@ class Kit:
 
     def _owner_daily_report(self, actor, hours=24):
         import datetime as dt
-        return {"ok": True, **self.autopilot.reconcile(dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=hours))}
+        return {"ok": True, **self.autopilot.reconcile(dt.datetime.now(dt.UTC) - dt.timedelta(hours=hours))}
 
     def _owner_list_approvals(self, actor):
         return {"ok": True, "approvals": self.c.store.approvals("pending")}
@@ -590,7 +590,7 @@ class Kit:
             import datetime as dt
             k = f"chat:{scope}:{actor}"
             log = self.c.store.kv_get(k, []) or []
-            log.append({"at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            log.append({"at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                         "user": text[:1000], "assistant": reply[:1500],
                         "tools": [{"tool": c["tool"], "args": c["args"], "status": c.get("status")} for c in calls]})
             self.c.store.kv_put(k, log[-60:])

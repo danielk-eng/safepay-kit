@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from decimal import Decimal
-from typing import Callable
+from collections.abc import Callable
 
 from .approvals import ApprovalGateway, Executor, ManualExecutor, RestExecutor  # noqa: F401 (re-export)
 from .commerce import Commerce, Result
@@ -61,8 +61,8 @@ class RefundDesk:
             return Result(False, "denied", "заказ не найден")
         if order["status"] not in ("completed", "partially_refunded"):
             return Result(False, "denied", f"возврат возможен только по оплаченному заказу (сейчас {order['status']})")
-        created = dt.datetime.strptime(order["created_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
-        age = (dt.datetime.now(dt.timezone.utc) - created).days
+        created = dt.datetime.strptime(order["created_at"][:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC)
+        age = (dt.datetime.now(dt.UTC) - created).days
         pol = self.c.cfg.refunds
         if age > pol.window_days:
             return Result(False, "denied", f"прошло {age} дн., окно возврата {pol.window_days} дн.")

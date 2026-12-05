@@ -4,7 +4,7 @@ from safepay.analytics import Analytics, AnalyticsAgent
 
 
 def _paid(env, customer, sku="single"):
-    env.com.risk.now = lambda: dt.datetime.now(dt.timezone.utc).replace(hour=9)
+    env.com.risk.now = lambda: dt.datetime.now(dt.UTC).replace(hour=9)
     oid = env.com.create_checkout(customer, [{"sku": sku}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
     env.com.complete_checkout(oid)
     env.com.events.simulate_paid(env.store.get_order(oid))

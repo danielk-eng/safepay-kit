@@ -30,7 +30,7 @@ class Briefing:
     def __init__(self, kit, now=None):
         self.k = kit
         self.c = kit.c
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
         conf = self.c.cfg.section("briefing")
         self.hour = int(conf.get("hour", 9))
         self.tz = ZoneInfo(self.c.cfg.section("dunning").get("timezone", "Europe/Moscow"))

@@ -107,7 +107,8 @@ def test_chat_consent_same_turn_is_rejected(env):
 
 
 def test_chat_negotiate_tool_then_checkout_with_quote(kit_env=None):
-    import os, tempfile
+    import os
+    import tempfile
     os.environ.setdefault("SAFEPAY_DB_DIR", tempfile.mkdtemp())
     from safepay.runtime import build_kit
     from pathlib import Path

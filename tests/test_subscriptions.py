@@ -7,7 +7,7 @@ import pytest
 from safepay.approvals import rest_api
 from safepay.subscriptions import Billing, plan_retry
 
-T0 = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.timezone.utc)
+T0 = dt.datetime(2026, 12, 5, 12, 0, tzinfo=dt.UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -62,7 +62,7 @@ def test_smart_retry_on_payday_then_success(env, billing):
     assert rep["declined"] == [sub["id"]] and "05.01" in rep["retry_scheduled"][0]
     s = billing.get(sub["id"])
     assert s["status"] == "past_due"
-    rep2 = billing.tick(dt.datetime(2027, 1, 5, 8, tzinfo=dt.timezone.utc))
+    rep2 = billing.tick(dt.datetime(2027, 1, 5, 8, tzinfo=dt.UTC))
     assert rep2["charged"] == [sub["id"]] and billing.get(sub["id"])["status"] == "active"
     canceled = [o for o in env.store.orders() if o["flow"] == "recurring" and o["status"] == "canceled"]
     assert len(canceled) == 1 and "release" in {e["type"] for e in env.store.ledger(order_id=canceled[0]["order_id"])}
@@ -93,7 +93,7 @@ def test_tampered_recurring_mandate_blocks_charge(env, billing):
 
 
 def test_retry_policy():
-    now = dt.datetime(2027, 1, 1, tzinfo=dt.timezone.utc)
+    now = dt.datetime(2027, 1, 1, tzinfo=dt.UTC)
     assert plan_retry("insufficient_funds", 1, now).at.day == 5
     assert plan_retry("issuer_unavailable", 2, now).at == now + dt.timedelta(days=3)
     assert not plan_retry("fraud_suspected", 1, now).retry
@@ -119,7 +119,7 @@ def test_consent_tamper_expiry_decline_and_foreign_customer(env):
     assert billing.accept_offer(off["id"], "mallory", off["hash"], True).status == "denied"
     assert billing.accept_offer(off["id"], "kate", off["hash"], "yes").status == "declined"   # only explicit True
     off2 = billing.offer("kate", "monthly", "k@example.com").data["offer"]
-    late = Billing(env.com, now=lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1))
+    late = Billing(env.com, now=lambda: dt.datetime.now(dt.UTC) + dt.timedelta(hours=1))
     assert late.accept_offer(off2["id"], "kate", off2["hash"], True).status == "expired"
     # stored text is exactly what was shown, never re-rendered later
     assert billing.get_offer(off2["id"])["text"] == off2["text"]
@@ -139,7 +139,7 @@ def test_store_rule_points_to_consent_and_charges_stop_without_it(env, monkeypat
     assert rec["shown_at"] <= rec["accepted_at"] and "text" not in m["consent"]
     # wipe the payer's consent record -> the store's own signature is not enough to charge
     env.store.kv_put(f"consent:{sub['consent']['hash']}", None)
-    later = Billing(env.com, now=lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31))
+    later = Billing(env.com, now=lambda: dt.datetime.now(dt.UTC) + dt.timedelta(days=31))
     rep = later.tick()
     assert sub["id"] not in rep["charged"] and any("согласи" in x for x in rep["skipped"])
 

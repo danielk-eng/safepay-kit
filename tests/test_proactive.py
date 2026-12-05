@@ -2,7 +2,7 @@ import datetime as dt
 
 from safepay.proactive import Proactive
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def _pro(env, minutes, quiet=False, **kw):

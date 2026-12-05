@@ -9,7 +9,8 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
-from typing import Any, Iterable
+from typing import Any
+from collections.abc import Iterable
 
 
 DDL_LOCK = 7_402_026

@@ -67,7 +67,7 @@ JSON: {"letter": "...", "position": "contest" | "accept"}  (accept — если 
 
 
 def _now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class DisputeDesk:
@@ -86,7 +86,7 @@ class DisputeDesk:
         for case in self.all():
             if case["order_id"] == order_id and case["status"] in ("open", "evidence_ready"):
                 return case                                  # one open case per order
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         case = {"id": "DSP-" + uuid.uuid4().hex[:6].upper(), "order_id": order_id, "reason": reason,
                 "reason_text": REASONS[reason], "amount": amount or order["amount"], "currency": order["currency"],
                 "source": source, "note": note[:500], "status": "open", "opened_at": _now(),

@@ -80,7 +80,7 @@ def test_hold_days_delay_payable_money(mk):
     mk.buy([{"sku": "ceramics", "qty": 1}])
     d = PayoutDesk(mk.com)
     assert d.balances()["gleb"]["available"] == "0.00" and d.balances()["gleb"]["held"] == "2975.00"
-    later = PayoutDesk(mk.com, now=lambda: dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=4))
+    later = PayoutDesk(mk.com, now=lambda: dt.datetime.now(dt.UTC) + dt.timedelta(days=4))
     assert later.balances()["gleb"]["available"] != "0.00"
 
 

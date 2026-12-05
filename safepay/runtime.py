@@ -25,7 +25,7 @@ from .store import Store, store_for
 def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigner) -> str | None:
     """Return a valid standing mandate id, issuing one from the merchant config if needed."""
     import datetime as dt
-    now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     for m in reversed(store.mandates()):
         if (m.get("merchant_id") == cfg.merchant_id and not m["_revoked"] and m["exp"] > now
                 and signer.verify(m) and m.get("issued_by") == "config"):
@@ -62,7 +62,7 @@ def build_kit(merchant_path: str | None = None, db_path: str | None = None, live
     def current_mandate() -> str | None:
         """Newest valid standing mandate: a fresh one issued by the owner in the console replaces the config one."""
         import datetime as dt
-        now = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        now = dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         for m in reversed(store.mandates("intent")):
             if (m.get("merchant_id") == cfg.merchant_id and not m["_revoked"] and m["exp"] > now
                     and m.get("issued_by") in ("config", "owner") and signer.verify(m)):

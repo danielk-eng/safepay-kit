@@ -299,7 +299,7 @@ class Commerce:
                           "счетов приостановлено до проверки; статусы и сверка работают",
                           {"order": self._public(order), "contract": contract.get("tools", {}).get("create_invoice")})
         order = self._move(order, "complete_in_progress")
-        expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=self.cfg.invoice_ttl_hours)
+        expires = dt.datetime.now(dt.UTC) + dt.timedelta(hours=self.cfg.invoice_ttl_hours)
         args: dict[str, Any] = {
             "amount": {"value": order["amount"], "currency": order["currency"]},
             "cart": [{"description": i["title"][:128], "price": {"value": i["price"], "currency": order["currency"]},
@@ -484,7 +484,7 @@ class Commerce:
     def _spent_today(self) -> Decimal:
         """Today's exposure: paid + still payable invoices. An unpaid invoice stops counting once it can no longer be
         paid (its expires_at passed) or the owner released it in demo mode (see web: /demo/release-unpaid)."""
-        now = dt.datetime.now(dt.timezone.utc)
+        now = dt.datetime.now(dt.UTC)
         today = now.strftime("%Y-%m-%d")
         total = Decimal(0)
         for o in self.store.orders():
@@ -497,7 +497,7 @@ class Commerce:
                 try:
                     exp = dt.datetime.fromisoformat(str(o.get("expires_at") or "").replace("Z", "+00:00"))
                     if exp.tzinfo is None:
-                        exp = exp.replace(tzinfo=dt.timezone.utc)
+                        exp = exp.replace(tzinfo=dt.UTC)
                     if exp < now:
                         continue
                 except ValueError:
@@ -544,6 +544,6 @@ def _msk(iso: str) -> str | None:
     except ValueError:
         return None
     if t.tzinfo is None:
-        t = t.replace(tzinfo=_dt.timezone.utc)
+        t = t.replace(tzinfo=_dt.UTC)
     t = t.astimezone(_dt.timezone(_dt.timedelta(hours=3)))
     return f"{t.day} {_MONTHS[t.month - 1]} {t:%H:%M} МСК"

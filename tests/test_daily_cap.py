@@ -20,7 +20,7 @@ def test_expired_and_released_unpaid_invoices_leave_the_cap(env):
     env.com.complete_checkout(o1, mandate_id=env.mandate["id"]); env.com.complete_checkout(o2, mandate_id=env.mandate["id"])
     assert env.com._spent_today() > 0
     full = env.com._spent_today()
-    past = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    past = (dt.datetime.now(dt.UTC) - dt.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
     env.store.update_order(o1, expires_at=past)
     assert env.com._spent_today() == full - Decimal(env.store.get_order(o1)["amount"])
     env.store.update_order(o2, extra={"cap_released": True})

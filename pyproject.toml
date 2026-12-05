@@ -10,3 +10,12 @@ dev = ["pytest>=8", "zxing-cpp>=2", "pillow>=10"]   # zxing-cpp + pillow: indepe
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = [".venv", "tests/js"]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "UP", "W"]
+ignore = ["E701", "E702", "E741", "B008"]    # one-line `if x: return` / `a; b` are used on purpose in short guards

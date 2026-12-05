@@ -25,7 +25,7 @@ class Browser:
 
 
 def mandate(env, customer, max_amount="2000.00", days=7, **kw):
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     return {"vct": USER_VCT, "id": "UM-" + kw.pop("suffix", "A1"), "merchant": env.cfg.merchant_id,
             "customer": customer, "max_amount": max_amount, "max_orders": kw.pop("max_orders", 5),
             "allowed_skus": kw.pop("allowed_skus", None), "iat": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -33,7 +33,7 @@ def mandate(env, customer, max_amount="2000.00", days=7, **kw):
 
 
 def order(env, customer, sku="single"):
-    env.com.risk.now = lambda: dt.datetime.now(dt.timezone.utc).replace(hour=9)
+    env.com.risk.now = lambda: dt.datetime.now(dt.UTC).replace(hour=9)
     return env.com.create_checkout(customer, [{"sku": sku}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
 
 

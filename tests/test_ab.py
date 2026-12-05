@@ -72,7 +72,7 @@ def test_fixed_arm_follows_schedule_not_smart_planner():
             break
     assert fixed
     first = cfg.reminder_after_minutes[0]
-    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=first + 1)
+    later = dt.datetime.now(dt.UTC) + dt.timedelta(minutes=first + 1)
     rep = Autopilot(com, now=lambda: later, time_scale=1).tick()
     assert fixed in rep.reminded
     assert not (store.get_order(fixed).get("extra") or {}).get("dunning")   # no smart-planner record

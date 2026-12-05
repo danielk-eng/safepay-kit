@@ -97,7 +97,6 @@ def test_audit_chain_valid_and_no_secrets(env):
 
 def test_approval_binds_exact_cart_and_amount(env):
     """Review finding: 7500 -> pending_approval -> cart edited to 10000 -> old approval must not issue 10000."""
-    from decimal import Decimal
     from safepay.approvals import ApprovalGateway, ManualExecutor
     from safepay.mandates import new_open_mandate
     small = new_open_mandate(env.signer, env.cfg.merchant_id, budget=Decimal("20000"), max_per_order=Decimal("1000"))
@@ -119,7 +118,6 @@ def test_approval_binds_exact_cart_and_amount(env):
 
 
 def test_decide_fails_closed_when_cart_hash_differs(env):
-    from decimal import Decimal
     from safepay.approvals import ApprovalGateway, ManualExecutor
     from safepay.mandates import new_open_mandate
     small = new_open_mandate(env.signer, env.cfg.merchant_id, budget=Decimal("20000"), max_per_order=Decimal("1000"))

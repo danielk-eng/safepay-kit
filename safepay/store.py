@@ -124,7 +124,7 @@ SECRET_KEYS = {"authorization", "token", "secret", "password", "api_key", "sig",
 
 
 def now_iso() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 def _scrub(obj: Any) -> Any:

@@ -9,7 +9,6 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import random
-import tempfile
 import uuid
 from decimal import Decimal
 
@@ -20,7 +19,7 @@ from safepay.mandates import MandateSigner, new_open_mandate
 from safepay.store import Store
 from safepay.subscriptions import subscribe_consented
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def _env(merchant="yoga_studio", root=None):

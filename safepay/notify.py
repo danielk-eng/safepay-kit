@@ -50,7 +50,7 @@ EVENTS = {
 
 
 def _now() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 class Notifier:
@@ -78,7 +78,7 @@ class Notifier:
     def links(self, ap: dict, now: dt.datetime | None = None) -> dict:
         exp = int((now or _now()).timestamp()) + TTL_S
         return {d: f"/n/{self.slug}/{ap['approval_id']}?" + urlencode({"d": d, "exp": exp, "sig": self.sign(ap, d, exp)})
-                for d in ("approve", "reject")} | {"expires_at": dt.datetime.fromtimestamp(exp, dt.timezone.utc)
+                for d in ("approve", "reject")} | {"expires_at": dt.datetime.fromtimestamp(exp, dt.UTC)
                                                     .isoformat(timespec="seconds")}
 
     def check(self, approval_id: str, decision: str, exp: str, sig: str, now: dt.datetime | None = None) -> tuple[bool, str, dict | None]:

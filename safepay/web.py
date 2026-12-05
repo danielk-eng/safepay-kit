@@ -226,7 +226,7 @@ async def lms_set(merchant: str, order_id: str, req: Request):
     facts = {"progress_pct": p}
     if b.get("paid_days_ago") is not None and os.environ.get("SAFEPAY_PUBLIC_DEMO") == "1":
         d = max(0, min(400, int(b["paid_days_ago"])))
-        facts["paid_at"] = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        facts["paid_at"] = (_dt.datetime.now(_dt.UTC) - _dt.timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")
         facts["demo_shifted_days"] = d
     k.c.store.kv_put(f"lms:{order_id}", facts)
     k.c.store.audit("lms", "progress.reported", {"order_id": order_id, **facts})
@@ -367,7 +367,7 @@ def _maybe_tick(k) -> None:
     """Serverless has no background threads: the autopilot piggybacks on console polling."""
     import datetime as dt
     last = k.autopilot.last_tick
-    if last is None or (dt.datetime.now(dt.timezone.utc) - last).total_seconds() >= AUTOPILOT_EVERY_S:
+    if last is None or (dt.datetime.now(dt.UTC) - last).total_seconds() >= AUTOPILOT_EVERY_S:
         try:
             k.autopilot.tick(budget_s=TICK_BUDGET_S)
             k.billing.tick()
@@ -806,7 +806,7 @@ def dunning_explain(merchant: str):
     k = kit(merchant)
     sd = SmartDunning(k.c)
     abc = ab_config(k.c.cfg)
-    now = dt.datetime.now(dt.timezone.utc)
+    now = dt.datetime.now(dt.UTC)
     items = []
     for o in k.c.store.orders():
         if o["status"] != "awaiting_payment":
@@ -833,7 +833,7 @@ def dunning_explain(merchant: str):
 @app.get("/api/{merchant}/mcp-server")
 def mcp_server_card(merchant: str):
     """What any MCP client sees at /mcp/{merchant}: tools per role with annotations (read-only view)."""
-    from .agent import ROLE_TOOLS, TOOL_ANNOTATIONS
+    from .agent import TOOL_ANNOTATIONS
     from .mcp_server import PROMPTS, resource_list, tool_list
     k = kit(merchant)
     hidden = sorted(k for k, v in TOOL_ANNOTATIONS.items() if v.get("human_only") or v.get("destructiveHint"))
@@ -940,7 +940,7 @@ async def sandbox_billing(merchant: str, req: Request):
         for sub in k.billing.all():
             if sub.get("payment_method_id") and sub["status"] in ("active", "past_due"):
                 api.mock_transport.decline(sub["payment_method_id"], 1, str(b["decline"])[:40])
-    real = dt.datetime.now(dt.timezone.utc)
+    real = dt.datetime.now(dt.UTC)
     if str(b.get("days", "next")) == "next":      # jump to the earliest due charge (repeatable demo clicks)
         due = [dt.datetime.fromisoformat(s["next_charge_at"].replace("Z", "+00:00")) for s in k.billing.all()
                if s["status"] in ("active", "past_due") and s.get("next_charge_at")]

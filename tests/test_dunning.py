@@ -3,7 +3,7 @@ import datetime as dt
 from safepay.autopilot import Autopilot
 from safepay.dunning import SmartDunning
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def issue(env, created: dt.datetime, customer="anna", ttl_h=24):

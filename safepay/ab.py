@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import math
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 Z = 1.959963984540054
 
@@ -72,7 +72,7 @@ def n_needed(p: float, lift: float = 0.10) -> int:
 
 
 def _ts(s: str) -> datetime:
-    return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    return datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
 
 
 def report(store, cfg, orders: list[dict] | None = None) -> dict:

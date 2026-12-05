@@ -35,7 +35,7 @@ import hashlib
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Callable
+from collections.abc import Callable
 
 from .commerce import Commerce, Result
 from .mandates import cart_hash, check_recurring_mandate, new_recurring_mandate
@@ -52,7 +52,7 @@ def _iso(t: dt.datetime) -> str:
 
 
 def _parse(s: str) -> dt.datetime:
-    return dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(s[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC)
 
 
 CONSENT_TTL_MIN = 30
@@ -112,7 +112,7 @@ def plan_retry(reason: str, attempt: int, now: dt.datetime, paydays: tuple[int, 
 class Billing:
     def __init__(self, commerce: Commerce, now: Callable[[], dt.datetime] | None = None):
         self.c = commerce
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
         commerce.events.handlers.append(self._on_event)
 
     @property

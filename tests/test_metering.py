@@ -17,7 +17,7 @@ CFG = load_config(ROOT / "merchants" / "yoga_studio.yaml")
 
 class Clock:
     def __init__(self):
-        self.t = dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.timezone.utc)
+        self.t = dt.datetime(2026, 12, 1, 9, 0, tzinfo=dt.UTC)
 
     def __call__(self):
         return self.t

@@ -21,13 +21,13 @@ from decimal import Decimal
 
 
 def _parse(ts: str) -> dt.datetime:
-    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC)
 
 
 class Proactive:
     def __init__(self, commerce, now=None, time_scale: float = 1.0, mandate_id: str | None = None):
         self.c = commerce
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
         self.scale = time_scale
         self.mandate_id = mandate_id
         sec = commerce.cfg.section("proactive")

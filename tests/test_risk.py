@@ -1,14 +1,13 @@
 import datetime as dt
-from decimal import Decimal
 
 from safepay.approvals import ApprovalGateway, ManualExecutor
 from safepay.risk import RiskEngine
 
-NOON = dt.datetime(2026, 12, 7, 9, 0, tzinfo=dt.timezone.utc)      # 12:00 Moscow, no "night" signal
+NOON = dt.datetime(2026, 12, 7, 9, 0, tzinfo=dt.UTC)      # 12:00 Moscow, no "night" signal
 
 
 def _day(env):
-    env.com.risk.now = lambda: dt.datetime.now(dt.timezone.utc).replace(hour=9)
+    env.com.risk.now = lambda: dt.datetime.now(dt.UTC).replace(hour=9)
 
 
 def _order(env, customer="anna", sku="single", qty=1):
@@ -72,7 +71,7 @@ def test_disposable_email_and_bulk_quantity(env):
 
 
 def test_x402_channel_burst_counts_across_agent_identities(env):
-    eng = RiskEngine(env.com, now=lambda: dt.datetime.now(dt.timezone.utc))
+    eng = RiskEngine(env.com, now=lambda: dt.datetime.now(dt.UTC))
     for i in range(10):
         env.com.create_checkout("x402:agent-a", [{"sku": "trial"}], idempotency_key=f"k{i}")
     v = eng.score(env.store.get_order(_order(env, "x402:agent-a", sku="trial")))

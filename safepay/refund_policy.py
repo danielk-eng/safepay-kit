@@ -23,7 +23,7 @@ def compute(cfg, order: dict, facts: dict | None, now: dt.datetime | None = None
     if pol.get("kind") != "progress_or_period":
         return None
     facts = facts or {}
-    now = now or dt.datetime.now(dt.timezone.utc)
+    now = now or dt.datetime.now(dt.UTC)
     paid_at = _ts(facts.get("paid_at") or order.get("paid_at") or order["created_at"])
     days = max(0, (now - paid_at).days)
     if "progress_pct" not in facts:

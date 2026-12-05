@@ -10,7 +10,7 @@ def _issue(env, customer="anna", sku="single"):
 
 
 def test_reminders_follow_schedule_and_stop(env):
-    clock = {"t": dt.datetime.now(dt.timezone.utc)}
+    clock = {"t": dt.datetime.now(dt.UTC)}
     ap = Autopilot(env.com, now=lambda: clock["t"], smart=False)
     oid = _issue(env)
     assert ap.tick().reminded == []
@@ -59,7 +59,7 @@ def test_reconcile_finds_foreign_payment_and_degrades_on_refunds(env):
 
 
 def test_time_scale_speeds_up_reminders_for_demo(env):
-    clock = {"t": dt.datetime.now(dt.timezone.utc)}
+    clock = {"t": dt.datetime.now(dt.UTC)}
     ap = Autopilot(env.com, now=lambda: clock["t"], time_scale=60, smart=False)
     oid = _issue(env)
     clock["t"] += dt.timedelta(seconds=61)

@@ -1,10 +1,9 @@
 import datetime as dt
 
 from safepay.briefing import Briefing
-from safepay.disputes import DisputeDesk
 from tests.test_agent import make_kit
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 
 
 def _paid(env, customer="anna", sku="single"):

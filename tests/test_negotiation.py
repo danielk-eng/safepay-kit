@@ -6,7 +6,7 @@ import pytest
 from safepay.commerce import CheckoutError
 from safepay.negotiation import Negotiator
 
-UTC = dt.timezone.utc
+UTC = dt.UTC
 TWO = [{"sku": "pass8", "qty": 2}]          # 11200 by catalog, 5% tier -> floor 10640
 
 

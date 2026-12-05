@@ -13,14 +13,14 @@ import os
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import Callable
+from collections.abc import Callable
 
 from .commerce import Commerce
 from .mcp_client import MCPError
 
 
 def _parse(ts: str) -> dt.datetime:
-    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc)
+    return dt.datetime.strptime(ts[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC)
 
 
 @dataclass
@@ -45,7 +45,7 @@ class Autopilot:
         self.c = commerce
         self.llm = llm
         self.smart = commerce.cfg.section("dunning").get("smart", True) if smart is None else smart
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
         # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
         self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
         self.last_tick: dt.datetime | None = None

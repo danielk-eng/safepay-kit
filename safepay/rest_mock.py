@@ -25,7 +25,7 @@ from .rest import validate_receipt
 
 
 def _now() -> str:
-    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    return dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
 class FakeYooKassaREST(httpx.BaseTransport):

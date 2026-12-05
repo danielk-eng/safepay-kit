@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import pathlib
 import random
 import statistics
@@ -23,7 +22,7 @@ from decimal import Decimal
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from safepay.commerce import CheckoutError, Commerce  # noqa: E402
+from safepay.commerce import Commerce  # noqa: E402
 from safepay.config import load_config  # noqa: E402
 from safepay.fake_mcp import FakeYooKassaMCP  # noqa: E402
 from safepay.mandates import MandateSigner, new_open_mandate  # noqa: E402

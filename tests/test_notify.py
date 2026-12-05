@@ -35,7 +35,7 @@ def test_one_tap_link_is_exact_one_time_and_expiring(env):
     assert not n.check(aid, "reject", exp, sig)[0]
     assert not n.check(aid, "approve", exp, "0" * 64)[0]
     # expired
-    late = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=1)
+    late = dt.datetime.now(dt.UTC) + dt.timedelta(hours=1)
     assert "истекла" in n.check(aid, d, exp, sig, now=late)[1]
     out = n.decide(gw, aid, d, exp, sig)
     assert out["ok"] and out["status"] == "awaiting_payment"

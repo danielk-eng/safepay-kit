@@ -34,7 +34,7 @@ class PayoutDesk:
     def __init__(self, commerce, now=None):
         self.c = commerce
         self.conf = commerce.cfg.section("marketplace")
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
 
     @property
     def enabled(self) -> bool:
@@ -170,7 +170,7 @@ class PayoutDesk:
             mode, api = ("live", YooKassaREST(agent, secret)) if agent and secret else ("manual", None)
         rec = {"id": "PO-" + uuid.uuid4().hex[:8].upper(), "seller": sid, "amount": str(amt), "type": kind,
                "approval_id": ap["approval_id"], "mode": mode,
-               "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+               "created_at": dt.datetime.now(dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if api is None:
             rec["status"] = "waiting_manual_execution"
         else:

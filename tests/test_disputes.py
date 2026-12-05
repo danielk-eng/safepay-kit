@@ -11,7 +11,7 @@ from tests.test_agent import make_kit
 
 
 def _paid(env, customer="anna"):
-    env.com.risk.now = lambda: dt.datetime.now(dt.timezone.utc).replace(hour=9)
+    env.com.risk.now = lambda: dt.datetime.now(dt.UTC).replace(hour=9)
     oid = env.com.create_checkout(customer, [{"sku": "single"}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
     env.com.complete_checkout(oid)
     env.com.events.simulate_paid(env.store.get_order(oid))
@@ -78,7 +78,7 @@ def test_subscription_dispute_uses_recurring_mandate_and_consent(env):
     b = Billing(env.com)
     sub = subscribe_consented(b, "sveta", "monthly", "s@example.com", mandate_id=env.mandate["id"]).data["subscription"]
     env.com.events.simulate_paid(env.store.get_order(sub["first_order"]))
-    later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31)
+    later = dt.datetime.now(dt.UTC) + dt.timedelta(days=31)
     res = Billing(env.com, now=lambda: later).tick()
     oid = env.store.get_order(next(o["order_id"] for o in env.store.orders(customer="sveta")
                                    if o["flow"] == "recurring"))["order_id"]

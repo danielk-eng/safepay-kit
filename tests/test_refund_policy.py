@@ -12,7 +12,7 @@ from safepay.store import Store
 from decimal import Decimal
 
 CFG = load_config(ROOT / "merchants" / "online_school.yaml")
-NOW = dt.datetime(2026, 12, 5, 12, tzinfo=dt.timezone.utc)
+NOW = dt.datetime(2026, 12, 5, 12, tzinfo=dt.UTC)
 
 
 def order(sku, price, days):
@@ -59,7 +59,7 @@ def test_desk_uses_code_amount_even_if_llm_says_otherwise():
     oid = com.create_checkout("ivan", [{"sku": "course-seo", "qty": 1}], mandate_id=m["id"]).data["order"]["order_id"]
     com.complete_checkout(oid, m["id"])
     com.events.simulate_paid(st.get_order(oid))
-    st.kv_put(f"lms:{oid}", {"progress_pct": 50, "paid_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=20))
+    st.kv_put(f"lms:{oid}", {"progress_pct": 50, "paid_at": (dt.datetime.now(dt.UTC) - dt.timedelta(days=20))
               .strftime("%Y-%m-%dT%H:%M:%SZ")})
     greedy = lambda o, reason, req, rules: {"decision": "approve", "amount": "9800", "rationale": "x", "reply": "ok"}  # noqa
     r = RefundDesk(com, greedy).request(oid, "не подошло", customer="ivan")

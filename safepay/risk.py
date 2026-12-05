@@ -75,7 +75,7 @@ class RiskEngine:
     def __init__(self, commerce, llm=None, now=None):
         self.c = commerce
         self.llm = llm
-        self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        self.now = now or (lambda: dt.datetime.now(dt.UTC))
         cfg = commerce.cfg.section("risk")
         self.enabled = cfg.get("enabled", True)
         self.review_at = int(cfg.get("review_at", 60))

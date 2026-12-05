@@ -47,7 +47,7 @@ def cart_hash(cart: list[dict]) -> str:
 
 
 def _utcnow() -> dt.datetime:
-    return dt.datetime.now(dt.timezone.utc)
+    return dt.datetime.now(dt.UTC)
 
 
 def _iso(t: dt.datetime) -> str:
@@ -196,7 +196,7 @@ def check_recurring_mandate(signer: MandateSigner, m: dict | None, *, amount: De
     if amount > Decimal(m["max_amount"]):
         reasons.append(f"сумма {amount} больше лимита мандата {m['max_amount']}")
     if last_charge_at:
-        nxt = dt.datetime.strptime(last_charge_at[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc) \
+        nxt = dt.datetime.strptime(last_charge_at[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.UTC) \
             + dt.timedelta(days=int(m["period_days"])) - dt.timedelta(hours=12)
         if now < nxt:
             reasons.append("период мандата ещё не прошёл")
