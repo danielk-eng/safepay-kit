@@ -73,9 +73,7 @@ receipts:
 payments:
   invoice_ttl_hours: 24
   max_order_amount: "60000.00"
-  # demo: test-store invoices cannot be paid and stay "awaiting" for 24 h, so repeated demo runs pile up;
-  # a real studio sets its own cap. The agent is still bound by the owner mandate (budget + per-order limit).
-  daily_cap: "3000000.00"
+  daily_cap: "300000.00"
 
 reminders:
   after_minutes: [60, 360]

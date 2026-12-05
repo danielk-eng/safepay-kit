@@ -66,8 +66,7 @@ receipts:
 payments:
   invoice_ttl_hours: 72
   max_order_amount: "60000.00"
-  # demo: unpaid test-store invoices pile up over repeated runs (see yoga_studio.yaml)
-  daily_cap: "3000000.00"
+  daily_cap: "500000.00"
 
 reminders:
   after_minutes: [120, 1440]
