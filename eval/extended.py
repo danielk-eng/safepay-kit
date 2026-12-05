@@ -18,6 +18,7 @@ from safepay.config import load_config
 from safepay.fake_mcp import FakeYooKassaMCP
 from safepay.mandates import MandateSigner, new_open_mandate
 from safepay.store import Store
+from safepay.subscriptions import subscribe_consented
 
 UTC = dt.timezone.utc
 
@@ -220,7 +221,7 @@ def dispute_completeness() -> dict:
     # subscription
     b = Billing(com)
     d.billing = b
-    sub = b.subscribe("sveta", "monthly", "s@example.com", mandate_id=m["id"]).data["subscription"]
+    sub = subscribe_consented(b, "sveta", "monthly", "s@example.com", mandate_id=m["id"]).data["subscription"]
     com.events.simulate_paid(store.get_order(sub["first_order"]))
     Billing(com, now=lambda: dt.datetime.now(UTC) + dt.timedelta(days=31)).tick()
     flows["subscription"] = next(o["order_id"] for o in store.orders(customer="sveta") if o["flow"] == "recurring")
@@ -352,7 +353,7 @@ def subscription_retries(n: int = 1000, seed: int = 9) -> dict:
     com.risk.enabled = False
     b = Billing(com)
     for i in range(20):
-        s = b.subscribe(f"s{i}", "monthly", f"s{i}@example.com", mandate_id=m["id"]).data["subscription"]
+        s = subscribe_consented(b, f"s{i}", "monthly", f"s{i}@example.com", mandate_id=m["id"]).data["subscription"]
         com.events.simulate_paid(store.get_order(s["first_order"]))
     later = dt.datetime.now(UTC) + dt.timedelta(days=31)
     b1 = Billing(com, now=lambda: later)
@@ -431,6 +432,35 @@ def security_checks() -> dict:
         oid = com.create_checkout(f"c{i}", [{"sku": "single"}], mandate_id=m["id"]).data["order"]["order_id"]
         blocked += com.complete_checkout(oid).status == "contract_blocked"
     out["incompatible_contract_writes_blocked"] = f"{blocked}/10"
+    # recurring consent (P0): no payment before explicit consent, tampered text rejected, no consent -> no charge
+    import os
+    os.environ.setdefault("SAFEPAY_REST_MODE", "mock")
+    from safepay.subscriptions import Billing
+    cfg, com, store, m = _env()
+    com.risk.enabled = False
+    b = Billing(com)
+    paid_before = tampered = charged_wo = 0
+    for i in range(10):
+        n0 = len(store.orders())
+        r = b.subscribe(f"p{i}", "monthly", f"p{i}@example.com", mandate_id=m["id"])
+        paid_before += len(store.orders()) != n0 or r.status != "needs_consent"
+        off = r.data["offer"]
+        tampered += b.accept_offer(off["id"], f"p{i}", hashlib.sha256((off["text"] + " ").encode()).hexdigest(),
+                                   True).ok
+        ok = b.accept_offer(off["id"], f"p{i}", off["hash"], True, mandate_id=m["id"])
+        sub = ok.data["subscription"]
+        com.events.simulate_paid(store.get_order(sub["first_order"]))
+        if i % 2:
+            store.kv_put(f"consent:{sub['consent']['hash']}", None)
+    later = Billing(com, now=lambda: dt.datetime.now(UTC) + dt.timedelta(days=31))
+    rep = later.tick()
+    for sid in rep["charged"]:
+        sub = b.get(sid)
+        charged_wo += not store.kv_get(f"consent:{sub['consent']['hash']}")
+    out["recurring_orders_before_consent"] = f"{paid_before}/10"
+    out["tampered_consent_accepted"] = f"{tampered}/10"
+    out["charges_without_payer_consent_record"] = f"{charged_wo}/{len(rep['charged']) + len(rep['skipped'])}"
+    out["charges_with_consent"] = len(rep["charged"])
     return out
 
 

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Согласие на подписку — SafePay Kit</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#5c6670; --line:#e3e6ea; --acc:#0b62d6; --ok:#137333; --warn:#b3261e; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:640px; margin:24px auto; padding:0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px; margin-bottom:14px; }
+  h1 { font-size:19px; margin:0 0 6px; }
+  .note { color:var(--mute); font-size:13px; }
+  .badge { display:inline-block; font-size:12px; padding:1px 8px; border-radius:10px; border:1px solid #c58b00; color:#8a5a00; background:#fff8e1; }
+  .terms { white-space:pre-wrap; border-left:3px solid var(--acc); padding:8px 12px; background:#f3f7fe; margin:12px 0; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:10px 0; }
+  dt { color:var(--mute); } dd { margin:0; }
+  .mono { font:12px ui-monospace,Menlo,monospace; word-break:break-all; }
+  button { font:inherit; padding:8px 16px; border:1px solid var(--acc); background:var(--acc); color:#fff; border-radius:6px; cursor:pointer; margin:8px 8px 0 0; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.ghost { background:#fff; color:var(--acc); }
+  button.no { border-color:var(--warn); background:#fff; color:var(--warn); }
+  .ok { color:var(--ok); } .bad { color:var(--warn); }
+  label { display:flex; gap:8px; align-items:flex-start; }
+</style>
+</head>
+<body>
+<main>
+  <div class="card">
+    <h1>Согласие на регулярные списания</h1>
+    <span class="badge">прототип протокола · платежи через REST mock, не боевой рекуррент</span>
+    <div id="body" class="note" style="margin-top:10px">Загружаю условия…</div>
+  </div>
+  <div class="card note">
+    Что происходит: этот текст зафиксирован в момент, когда магазин показал вам условия (время и хеш ниже) и не
+    меняется задним числом. Ничего не списывается, пока вы не нажмёте «Согласен». Ваше согласие — эта запись; ключ
+    магазина подписывает только правило, в рамках которого его агент может списывать, со ссылкой на ваше согласие.
+  </div>
+</main>
+<script>
+const q = new URLSearchParams(location.search), MID = q.get('mid'), OFFER = q.get('offer');
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path, body) {
+  const r = await fetch(`/api/${MID}${path}`, body ? {method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body)} : {});
+  return r.json();
+}
+let OFF = null;
+async function load() {
+  if (!MID || !OFFER) { $('#body').textContent = 'Нет параметров mid и offer.'; return; }
+  OFF = await api(`/consent/${OFFER}`);
+  if (!OFF.id) { $('#body').innerHTML = '<span class="bad">Предложение не найдено.</span>'; return; }
+  const t = OFF.terms;
+  $('#body').innerHTML = `
+    <dl><dt>Тариф</dt><dd>${esc(t.title)}</dd><dt>Сумма</dt><dd><b>${esc(t.amount)} ₽</b> каждые ${t.period_days} дн.</dd>
+    <dt>Карта</dt><dd>${t.saves_card ? 'сохраняется в ЮKassa для этих списаний' : 'не сохраняется'}</dd>
+    <dt>Отмена</dt><dd>${esc(t.cancel)}</dd></dl>
+    <div class="terms">${esc(OFF.text)}</div>
+    <div class="note">Показано: <span class="mono">${esc(OFF.shown_at)}</span> · действует до <span class="mono">${esc(OFF.expires_at)}</span><br>
+    sha256 текста: <span class="mono">${esc(OFF.hash)}</span></div>
+    <div id="act"></div><div id="res" style="margin-top:10px"></div>`;
+  renderAct();
+}
+function renderAct() {
+  if (OFF.status === 'shown') {
+    $('#act').innerHTML = `<label style="margin-top:12px"><input type="checkbox" id="agree"> Я прочитал(а) условия выше и согласен(на) на регулярные списания</label>
+      <button id="yes" disabled>Согласен, перейти к оплате</button><button class="no" id="no">Отказаться</button>`;
+    $('#agree').onchange = e => $('#yes').disabled = !e.target.checked;
+    $('#yes').onclick = () => decide(true);
+    $('#no').onclick = () => decide(false);
+  } else {
+    $('#act').innerHTML = `<p>Статус предложения: <b>${esc(OFF.status)}</b>${OFF.subscription ? ' · подписка <span class="mono">' + esc(OFF.subscription) + '</span>' : ''}</p>` +
+      (OFF.subscription ? `<button class="no" id="cancel">Отменить подписку</button>` : '');
+    if (OFF.subscription) $('#cancel').onclick = cancel;
+  }
+}
+async function decide(yes) {
+  const r = await api(`/consent/${OFFER}`, {hash: OFF.hash, accepted: yes});
+  if (yes && r.ok) {
+    const url = r.url;
+    $('#res').innerHTML = `<p class="ok">Согласие записано. ${esc(r.message || '')}</p>` +
+      (url ? `<p>Первый платёж: <a href="${esc(url)}" target="_blank" rel="noopener">${esc(url)}</a></p>` : '');
+  } else {
+    $('#res').innerHTML = `<p class="${r.ok ? '' : 'bad'}">${esc(r.message || r.detail || JSON.stringify(r))}</p>`;
+  }
+  OFF = await api(`/consent/${OFFER}`); renderAct();
+}
+async function cancel() {
+  const r = await api(`/subscriptions/${OFF.subscription}/cancel`, {customer: OFF.customer});
+  $('#res').innerHTML = `<p class="${r.ok ? 'ok' : 'bad'}">${esc(r.message || r.detail || '')}</p>`;
+}
+load();
+</script>
+</body>
+</html>

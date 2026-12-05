@@ -370,6 +370,9 @@ class Store:
                             (ts, actor, action, payload, prev, h))
         return h
 
+    def audit_get(self, event_hash: str) -> dict | None:
+        return self.db.one("SELECT * FROM audit WHERE hash=?", (event_hash,))
+
     def audit_log(self, limit: int = 200) -> list[dict]:
         return self.db.all("SELECT * FROM audit ORDER BY seq DESC LIMIT ?", (limit,))
 

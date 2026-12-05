@@ -1,3 +1,4 @@
+from safepay.subscriptions import subscribe_consented
 import datetime as dt
 import hashlib
 
@@ -75,7 +76,7 @@ def test_llm_writes_letter_but_header_facts_come_from_code(env):
 
 def test_subscription_dispute_uses_recurring_mandate_and_consent(env):
     b = Billing(env.com)
-    sub = b.subscribe("sveta", "monthly", "s@example.com", mandate_id=env.mandate["id"]).data["subscription"]
+    sub = subscribe_consented(b, "sveta", "monthly", "s@example.com", mandate_id=env.mandate["id"]).data["subscription"]
     env.com.events.simulate_paid(env.store.get_order(sub["first_order"]))
     later = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=31)
     res = Billing(env.com, now=lambda: later).tick()

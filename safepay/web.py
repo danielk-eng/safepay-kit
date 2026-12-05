@@ -60,7 +60,25 @@ def merchant_ids() -> list[str]:
     return list(MERCHANTS) + [m for m in extra if m not in MERCHANTS]
 
 
+_ALIASES: dict[str, str] = {}
+
+
+def _alias(merchant: str) -> str:
+    """Links built by the core (consent, wallet) carry cfg.merchant_id; map it to the route slug."""
+    if merchant in MERCHANTS or not merchant:
+        return merchant
+    if not _ALIASES:
+        import yaml
+        for slug, path in MERCHANTS.items():
+            try:
+                _ALIASES[yaml.safe_load(open(path, encoding="utf-8"))["merchant"]["id"]] = slug
+            except Exception:
+                pass
+    return _ALIASES.get(merchant, merchant)
+
+
 def kit(merchant: str):
+    merchant = _alias(merchant)
     with _lock:
         if merchant in _kits:
             return _kits[merchant]
@@ -642,8 +660,57 @@ def risk_explain(merchant: str, order_id: str, explain: int = 0):
 async def subscribe(merchant: str, req: Request):
     b = await req.json()
     k = kit(merchant)
+    # without recorded consent this only returns the exact terms (needs_consent); nothing is charged
     return k.billing.subscribe(str(b.get("customer") or "guest")[:64], b.get("plan_id", ""), b.get("email"),
                                mandate_id=k.mandate_id).as_dict()
+
+
+@app.get("/consent")
+def consent_page():
+    return FileResponse(ROOT / "safepay" / "static" / "consent.html")
+
+
+@app.get("/api/{merchant}/consent/{offer_id}")
+def consent_get(merchant: str, offer_id: str):
+    """The exact text frozen when the terms were offered (never re-rendered)."""
+    off = kit(merchant).billing.get_offer(offer_id)
+    if not off:
+        raise HTTPException(404, "offer not found")
+    return {x: off[x] for x in ("id", "customer", "plan_id", "terms", "text", "hash", "shown_at", "expires_at",
+                                "status")} | {"subscription": off.get("subscription"), "prototype": True}
+
+
+@app.post("/api/{merchant}/consent/{offer_id}")
+async def consent_accept(merchant: str, offer_id: str, req: Request):
+    _rate_limit(req)
+    b = await req.json()
+    k = kit(merchant)
+    off = k.billing.get_offer(offer_id)
+    if not off:
+        raise HTTPException(404, "offer not found")
+    r = k.billing.accept_offer(offer_id, off["customer"], str(b.get("hash", "")), b.get("accepted") is True,
+                               channel="consent_page", mandate_id=k.mandate_id)
+    return r.as_dict()
+
+
+@app.post("/api/{merchant}/subscriptions/{sub_id}/cancel")
+async def subscription_cancel(merchant: str, sub_id: str, req: Request):
+    """Customer cancels their own subscription (or the owner does); the store rule is revoked."""
+    try:
+        b = await req.json()
+    except Exception:
+        b = {}
+    k = kit(merchant)
+    sub = k.billing.get(sub_id)
+    if not sub:
+        raise HTTPException(404, "subscription not found")
+    if b.get("by") == "owner":
+        actor = _owner(req, b)
+    else:
+        actor = str(b.get("customer") or "")
+        if actor != sub["customer"]:
+            raise HTTPException(403, "only the subscriber or the owner can cancel")
+    return k.billing.cancel(sub_id, actor).as_dict()
 
 
 @app.post("/api/{merchant}/sandbox/billing")

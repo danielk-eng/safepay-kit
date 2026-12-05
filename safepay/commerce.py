@@ -451,7 +451,11 @@ class Commerce:
     def _public(order: dict) -> dict:
         keys = ("order_id", "customer", "cart", "amount", "currency", "status", "url", "expires_at", "invoice_id",
                 "mandate_id")
-        return {k: order.get(k) for k in keys}
+        out = {k: order.get(k) for k in keys}
+        extra = order.get("extra") or {}
+        if extra.get("terms"):            # first subscription payment: the exact terms the payer accepted
+            out["terms"] = extra["terms"] | {"consent_event_id": extra.get("consent_event_id")}
+        return out
 
 
 __all__ = ["Commerce", "CheckoutError", "Result", "TRANSITIONS", "budget_state"]

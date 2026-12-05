@@ -152,9 +152,12 @@ RECURRING_VCT = "safepay.mandate.recurring.1"
 
 def new_recurring_mandate(signer: MandateSigner, merchant_id: str, *, customer: str, plan_id: str, sku: str,
                           max_amount: Decimal, period_days: int, payment_method_id: str, consent_payment_id: str,
-                          consent_text: str, months: int = 12, currency: str = "RUB") -> dict:
-    """Merchant-initiated recurring charges (AP2 'recurrence' idea): the customer consented by paying the
-    first charge with save_payment_method; the owner key attests the exact limits the agent must keep."""
+                          consent_record: dict, months: int = 12, currency: str = "RUB") -> dict:
+    """The STORE'S OPERATIONAL RULE for merchant-initiated charges (AP2 'recurrence' idea).
+
+    The owner key signs only what the store's agent is allowed to charge. It is not the payer's
+    authorization: that is the consent record (exact text shown before the first payment, its sha256,
+    shown/accepted timestamps), referenced here by hash and re-checked before every charge."""
     now = _utcnow()
     return signer.sign({
         "vct": RECURRING_VCT,
@@ -167,7 +170,11 @@ def new_recurring_mandate(signer: MandateSigner, merchant_id: str, *, customer: 
         "max_amount": str(Decimal(max_amount).quantize(Decimal("0.01"))),
         "period_days": int(period_days),
         "payment_method_id": payment_method_id,
-        "consent": {"payment_id": consent_payment_id, "text": consent_text, "at": _iso(now)},
+        "signs": "store_operational_rule",
+        "consent": {"consent_event_id": consent_record["consent_event_id"], "hash": consent_record["hash"],
+                    "offer_id": consent_record["offer_id"],
+                    "shown_at": consent_record["shown_at"], "accepted_at": consent_record["accepted_at"],
+                    "first_payment_id": consent_payment_id},
         "presence": "human_not_present",
         "iat": _iso(now),
         "exp": _iso(now + dt.timedelta(days=31 * months)),

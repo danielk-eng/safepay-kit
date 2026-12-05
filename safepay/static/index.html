@@ -51,6 +51,7 @@
   .kpi { display:inline-block; margin:0 14px 8px 0; } .kpi b { font-size:18px; display:block; }
   .lvl-high { color:var(--warn); font-weight:600; } .lvl-medium { color:#8a5a00; font-weight:600; }
   textarea { width:100%; min-height:110px; border:1px solid var(--line); border-radius:6px; padding:6px; font:12px ui-monospace,Menlo,monospace; }
+.badge{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--line)} .badge.proto{border-color:#c58b00;color:#8a5a00;background:#fff8e1} .badge.mode{border-color:#7a4bd6;color:#5a2fb0;background:#f4efff} .terms{border-left:3px solid var(--acc);background:#f3f7fe;padding:8px 10px;margin:6px 0} .bad{color:var(--warn)} .ok{color:var(--ok)}
 </style>
 </head>
 <body>
@@ -80,7 +81,7 @@
         </details>
       </div>
       <div class="card">
-        <h2>Ждут решения владельца</h2>
+        <h2>Ждут решения владельца <span class="badge mode" data-mode title="как исполняются возвраты и выплаты">REST: …</span></h2>
         <div id="approvals" class="mute">нет заявок</div>
       </div>
     </div>
@@ -101,15 +102,19 @@
         <button data-t="wal">Кошелёк покупателя</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
-      <div class="pane" id="p-subs"><div id="subs"></div>
+      <div class="pane" id="p-subs">
+        <p style="margin:0 0 6px"><span class="badge proto">прототип протокола, не боевой рекуррент</span> <span class="badge mode" data-mode>REST: …</span></p>
+        <div class="row" style="margin:0 0 6px"><input id="s_cust" value="anna" style="width:110px" title="клиент"><input id="s_email" value="anna@example.com" title="email для чека"><input id="s_plan" value="monthly" style="width:100px" title="тариф"><button id="s_offer">1. Показать условия клиенту</button></div>
+        <div id="s_terms"></div>
+        <div id="subs"></div>
         <div class="row"><button class="sandbox" data-bill="next">sandbox: к следующему списанию</button><button class="sandbox" data-bill="next" data-dec="insufficient_funds">sandbox: следующее списание, недостаточно средств</button><button class="sandbox" data-bill="next" data-dec="card_expired">sandbox: следующее списание, карта истекла</button></div>
-        <p class="mute" style="font-size:12px">Первый платёж подписки — согласие клиента; владелец подписывает recurring-мандат, каждое списание проверяется по нему. Повторы по причине отказа: недостаточно средств → ближайший день зарплаты, мягкие → 1/3/5 дней, жёсткие → стоп.</p></div>
+        <p class="mute" style="font-size:12px">До любого платежа клиент видит точные условия (сумма, период, сохранение карты, как отменить) и сам подтверждает их: кнопкой на странице согласия или словом «согласен» в чате. Текст, sha256 и время показа фиксируются в момент показа, согласие — событие в журнале аудита. Ключ владельца подписывает только правило магазина со ссылкой на это событие; без записи согласия списания нет. Повторы по причине отказа: недостаточно средств → ближайший день зарплаты, мягкие → 1/3/5 дней, жёсткие → стоп.</p></div>
       <div class="pane" id="p-risk"><div id="risk"></div></div>
       <div class="pane" id="p-disp"><div class="row" style="margin:0 0 8px"><input id="d_order" placeholder="заказ, например SP-XXXXXX"><select id="d_reason"><option value="fraud">клиент не совершал платёж</option><option value="not_received">услуга не получена</option><option value="not_as_described">не соответствует</option><option value="duplicate">двойное списание</option><option value="subscription_canceled">после отмены подписки</option></select><button class="sandbox" id="d_open">sandbox: банк открыл спор</button></div><div id="disp"></div><pre id="disp_out" class="mono"></pre></div>
       <div class="pane" id="p-anal"><div class="row" style="margin:0 0 8px"><input id="a_q" placeholder="Спросите о деньгах бизнеса"><button id="a_ask">Спросить</button></div>
         <div class="chips" id="a_chips"></div><div id="anal" style="margin-top:8px"></div>
         <p class="mute" style="font-size:12px">Модель не пишет SQL: выбирает один из проверенных шаблонов, числа считает код; ответ с числами не из результата отбрасывается.</p></div>
-      <div class="pane" id="p-mkt"><div id="mkt"></div></div>
+      <div class="pane" id="p-mkt"><p style="margin:0 0 6px"><span class="badge mode" data-mode>REST: …</span></p><div id="mkt"></div></div>
       <div class="pane" id="p-wal"><div id="wal"></div></div>
       <div class="pane" id="p-onb"><p class="mute" style="margin-top:0">Опишите бизнес обычными словами — агент составит конфиг (каталог, тон, правила возврата, лимиты). Проверьте и подключите: магазин появится в списке без деплоя (в демо — в песочнице, без реального токена ЮKassa).</p>
         <textarea id="o_desc" placeholder="Например: барбершоп в Казани, стрижка 1500, борода 900, комплекс 2200; отмена за 3 часа — полный возврат"></textarea>
@@ -198,6 +203,20 @@ document.querySelectorAll('[data-bill]').forEach(b => b.onclick = async () => {
   if (r) $('#report').textContent = 'Биллинг: ' + JSON.stringify({charged: r.charged, declined: r.declined, retry: r.retry_scheduled, stopped: r.stopped, mrr: r.mrr});
   refresh();
 });
+$('#s_offer').onclick = async () => {
+  const r = await api(`/api/${M.id}/subscriptions`, {method:'POST', body: JSON.stringify({customer: $('#s_cust').value.trim(), email: $('#s_email').value.trim(), plan_id: $('#s_plan').value.trim()})});
+  if (r.status !== 'needs_consent') { $('#s_terms').innerHTML = `<p class="mute">${esc(r.message || JSON.stringify(r))}</p>`; return; }
+  const o = r.offer;
+  $('#s_terms').innerHTML = `<div class="terms"><b>Клиент видит (ничего не списано):</b><pre style="white-space:pre-wrap;margin:6px 0">${esc(o.text)}</pre>
+    <div class="mono mute">показано ${esc(o.shown_at)} · sha256 ${esc(o.hash.slice(0,16))}… · <a href="${esc(r.consent_url)}" target="_blank">страница согласия клиента</a></div>
+    <label style="display:flex;gap:6px;margin-top:6px"><input type="checkbox" id="s_agree" style="width:auto"> клиент прочитал условия и согласен</label>
+    <button id="s_accept" disabled>2. Согласие клиента → ссылка на первый платёж</button></div>`;
+  $('#s_agree').onchange = e => $('#s_accept').disabled = !e.target.checked;
+  $('#s_accept').onclick = async () => {
+    const a = await api(`/api/${M.id}/consent/${o.id}`, {method:'POST', body: JSON.stringify({hash: o.hash, accepted: true})});
+    $('#s_terms').innerHTML = a.ok ? `<p class="ok">Согласие записано (событие аудита ${esc((a.subscription?.consent?.consent_event_id||'').slice(0,12))}…). Первый платёж: <a href="${esc(a.url||'#')}" target="_blank">${esc(a.url||'')}</a> · заказ ${esc(a.subscription?.first_order||'')} — оплатите кнопкой sandbox в таблице заказов.</p>` : `<p class="bad">${esc(a.message)}</p>`;
+    refresh(); };
+};
 $('#a_chips').innerHTML = A_CHIPS.map(t => `<button class="ghost">${esc(t)}</button>`).join('');
 [...$('#a_chips').children].forEach(b => b.onclick = () => { $('#a_q').value = b.textContent; ask(); });
 async function ask(){
@@ -227,8 +246,12 @@ $('#o_create').onclick = async () => {
 function renderBackoffice(s){
   const b = s.billing || {};
   $('#subs').innerHTML = `<span class="kpi"><b>${esc(b.mrr || '0.00')} ₽</b>MRR</span>` + Object.entries(b.by_status || {}).map(([k,v]) => `<span class="kpi"><b>${v}</b>${esc(k)}</span>`).join('') +
-    ((s.subscriptions||[]).length ? `<table><tr><th>Подписка</th><th>Клиент</th><th>Тариф</th><th>Статус</th><th>След. списание</th><th>История</th></tr>` + s.subscriptions.slice().reverse().map(x => `<tr><td class="mono">${x.id}</td><td>${esc(x.customer)}</td><td>${esc(x.plan_id)} · ${x.amount} ₽</td><td class="st-${x.status}">${x.status}</td><td>${esc((x.next_charge_at||'').replace('T',' ').slice(0,16))}</td><td class="mono">${(x.history||[]).slice(-3).map(h => esc((h.event||h.status||'') + (h.reason ? ' ('+h.reason+')' : ''))).join(' → ')}</td></tr>`).join('') + '</table>'
-      : '<p class="mute">Подписок пока нет. В чате: «Хочу абонемент по подписке, почта anna@example.com».</p>');
+    ((s.subscriptions||[]).length ? `<table><tr><th>Подписка</th><th>Клиент</th><th>Тариф</th><th>Статус</th><th>След. списание</th><th>Таймлайн</th><th>Согласие</th></tr>` + s.subscriptions.slice().reverse().map(x => `<tr><td class="mono">${x.id}</td><td>${esc(x.customer)}</td><td>${esc(x.plan_id)} · ${x.amount} ₽</td><td class="st-${x.status}">${x.status}</td><td>${esc((x.next_charge_at||'').replace('T',' ').slice(0,16))}</td><td class="mono">${(x.history||[]).map(h => esc((h.at||'').slice(5,16).replace('T',' ') + ' ' + (h.event||h.status||'') + (h.reason ? ' ('+h.reason+')' : ''))).join('<br>')}</td><td>${x.consent ? '<span class="mono" title="' + esc(x.consent.consent_event_id) + '">согласие ' + esc(x.consent.channel||'') + ' ' + esc((x.consent.accepted_at||'').slice(11,19)) + '</span>' : '<span class="bad">нет согласия</span>'}${['active','past_due','pending_first_payment'].includes(x.status) ? '<br><button class="no" data-cancel="' + x.id + '" data-cust="' + esc(x.customer) + '">Отменить</button>' : ''}</td></tr>`).join('') + '</table>'
+      : '<p class="mute">Подписок пока нет. Нажмите «Показать условия клиенту» или в чате: «Хочу абонемент по подписке, почта anna@example.com».</p>');
+  $('#subs').querySelectorAll('[data-cancel]').forEach(b => b.onclick = async () => {
+    try { const r = await api(`/api/${M.id}/subscriptions/${b.dataset.cancel}/cancel`, {method:'POST', body: JSON.stringify({customer: b.dataset.cust})});
+      $('#report').textContent = 'Отмена: ' + (r.message || JSON.stringify(r)); } catch(e) { $('#report').textContent = e.message; }
+    refresh(); });
   const r = s.risk || {channels:[], flagged:[]};
   $('#risk').innerHTML = `<p class="mute" style="margin-top:0">Оценка до создания платежа: ≥${r.thresholds?.review_at} — заказ уходит владельцу, ≥${r.thresholds?.warn_at} — помечается. LLM только объясняет.</p>` +
     `<table><tr><th>Канал агента</th><th>Заказов</th><th>Доля оплат</th><th>Средний риск</th><th>Высокий</th></tr>` + r.channels.map(c => `<tr><td>${esc(c.channel)}</td><td>${c.orders}</td><td>${Math.round(c.paid_share*100)}%</td><td>${c.avg_risk}</td><td>${c.high}</td></tr>`).join('') + '</table>' +
@@ -295,6 +318,7 @@ function render(s){
   const mc = s.mcp_contract || {};
   const mcText = {ok:'контракт MCP: ok', degraded:'контракт MCP: часть чтений недоступна', write_blocked:'контракт MCP: create_invoice изменился — выставление счетов остановлено', unknown:'контракт MCP: не проверен'}[mc.status] || '';
   renderBackoffice(s);
+  document.querySelectorAll('[data-mode]').forEach(e => { e.textContent = 'REST: ' + (s.rest_mode || '?') + ({mock: ' (эмулятор, деньги не двигаются)', manual: ' (вручную в ЛК, учёт после проверки)', live: ' (api.yookassa.ru)'}[s.rest_mode] || ''); });
   $('#storage').textContent = '· хранилище: ' + s.storage + ' · REST: ' + (s.rest_mode || '?') + (mcText ? ' · ' + mcText : '');
   if (mc.status === 'write_blocked') $('#storage').style.color = 'var(--warn)';
   $('#events').innerHTML = (s.events||[]).map(e => `<div>${esc(e.received_at).slice(11,19)} <b>${esc(e.object_type)}.${esc(e.status)}</b> ${esc(e.order_id||'')} ${e.source==='sandbox' ? '<span class="tag">sandbox</span>' : '<span class="mute">'+esc(e.source)+'</span>'}</div>`).join('') || '<span class="mute">событий нет</span>';

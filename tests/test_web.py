@@ -77,8 +77,7 @@ def test_webhook_rejects_unknown_source_ip():
 
 def test_subscription_endpoints_sandbox_billing(monkeypatch):
     monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
-    r = client.post("/api/yoga_studio/subscriptions", json={"customer": "sub-u", "plan_id": "monthly",
-                                                            "email": "u@example.com"}).json()
+    r = _consented_sub("sub-u", "u@example.com")
     oid = r["subscription"]["first_order"]
     client.post(f"/api/yoga_studio/sandbox/simulate-paid/{oid}", json={})
     b = client.post("/api/yoga_studio/sandbox/billing", json={"days": 31}).json()
@@ -89,10 +88,28 @@ def test_subscription_endpoints_sandbox_billing(monkeypatch):
 
 def test_sandbox_billing_next_is_repeatable(monkeypatch):
     monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
-    r = client.post("/api/yoga_studio/subscriptions", json={"customer": "sub-n", "plan_id": "monthly",
-                                                            "email": "n@example.com"}).json()
+    r = _consented_sub("sub-n", "n@example.com")
     client.post(f"/api/yoga_studio/sandbox/simulate-paid/{r['subscription']['first_order']}", json={})
     sid = r["subscription"]["id"]
     for _ in range(2):
         b = client.post("/api/yoga_studio/sandbox/billing", json={"days": "next"}).json()
         assert sid in b["charged"] or b["charged"], b
+
+
+def _consented_sub(customer, email):
+    o = client.post("/api/yoga_studio/subscriptions", json={"customer": customer, "plan_id": "monthly",
+                                                            "email": email}).json()
+    assert o["status"] == "needs_consent" and "subscription" not in o      # nothing charged before consent
+    off = client.get(f"/api/yoga_studio/consent/{o['offer']['id']}").json()
+    assert off["text"] == o["offer"]["text"] and off["hash"] == o["offer"]["hash"]
+    return client.post(f"/api/yoga_studio/consent/{off['id']}", json={"hash": off["hash"], "accepted": True}).json()
+
+
+def test_consent_page_and_cancel_endpoint(monkeypatch):
+    monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
+    assert client.get("/consent").status_code == 200
+    r = _consented_sub("sub-c", "c@example.com")
+    sid = r["subscription"]["id"]
+    assert client.post(f"/api/yoga_studio/subscriptions/{sid}/cancel", json={"customer": "intruder"}).status_code == 403
+    c = client.post(f"/api/yoga_studio/subscriptions/{sid}/cancel", json={"customer": "sub-c"}).json()
+    assert c["status"] == "canceled"

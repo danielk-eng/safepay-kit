@@ -14,3 +14,9 @@ def test_security_regressions_hold():
 def test_dunning_smart_never_at_night():
     r = extended.dunning_uplift(n=120)
     assert r["smart"]["night_touches"] == 0
+
+
+def test_recurring_consent_regressions():
+    r = extended.security_checks()
+    assert r["recurring_orders_before_consent"] == "0/10" and r["tampered_consent_accepted"] == "0/10"
+    assert r["charges_without_payer_consent_record"].startswith("0/") and r["charges_with_consent"] == 5

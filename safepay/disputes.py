@@ -6,7 +6,7 @@ proof of every step, so the desk assembles it:
 
   case intake      owner tool / API, or a bank event (sandbox: mock event)
   evidence pack    order + cart, signed intent and cart mandates (re-verified now),
-                   recurring mandate + the consent payment, agent signatures (x402/ACP),
+                   store rule + the payer's consent record (exact text, hash, shown/accepted), agent signatures (x402/ACP),
                    chat transcript, 54-FZ receipt, YooKassa events, intent store,
                    ledger, refunds, dunning touches, risk verdict, audit-chain check
   completeness     per dispute reason: which proofs the bank expects, which we have
@@ -54,8 +54,8 @@ LABELS = {
     "terms": "условия оферты",
     "intent_store": "ключ идемпотентности: один платёжный объект на заказ",
     "ledger": "проводки (резерв, списание, возвраты)",
-    "recurring_mandate": "подписанный recurring-мандат",
-    "consent": "согласие клиента (первый платёж с сохранением карты)",
+    "recurring_mandate": "правило магазина для списаний (подпись владельца)",
+    "consent": "согласие плательщика: точный текст, хеш, время показа и подтверждения",
     "subscription_history": "история подписки и отмены",
     "user_signature": "подпись покупателя (мандат из его кошелька)",
 }
@@ -135,9 +135,6 @@ class DisputeDesk:
                                           "issued_by": m.get("issued_by"), "signature_valid": signer.verify(m)}
                 if "recurring" in str(m.get("vct", "")):
                     have["recurring_mandate"] = have.pop("intent_mandate")
-                    consent = m.get("consent") or {}
-                    if consent:
-                        have["consent"] = consent
         carts = [m for m in st.mandates("cart") if m.get("checkout_id") == oid]
         if carts:
             cm = carts[-1]
@@ -188,6 +185,16 @@ class DisputeDesk:
         if self.billing and extra.get("subscription"):
             sub = self.billing.get(extra["subscription"])
             if sub:
+                rule = st.get_mandate(sub["mandate_id"]) if sub.get("mandate_id") else None
+                if rule:
+                    have["recurring_mandate"] = {"id": rule["id"], "signs": rule.get("signs"),
+                                                 "max_amount": rule.get("max_amount"),
+                                                 "period_days": rule.get("period_days"), "exp": rule.get("exp"),
+                                                 "signature_valid": signer.verify(rule, role="owner"),
+                                                 "consent_event_id": (rule.get("consent") or {}).get("consent_event_id")}
+                chain = self._consent_chain(sub, rule)
+                if chain:
+                    have["consent"] = chain
                 have["subscription_history"] = {k: sub.get(k) for k in ("id", "status", "plan_id", "history",
                                                                         "created_at", "canceled_at")}
         if extra.get("user_proof"):
@@ -247,6 +254,23 @@ class DisputeDesk:
                                                                   "position": position})
         return {"case": case, "header": header, "letter": body, "position": position, "by": by,
                 "completeness": pack["completeness"], "missing": pack["missing"]}
+
+    def _consent_chain(self, sub: dict, rule: dict | None) -> dict | None:
+        """store rule -> consent_event_id -> audit entry (exact terms text + hash) -> payer's consent record."""
+        c = sub.get("consent") or {}
+        if not c.get("hash"):
+            return None
+        st = self.c.store
+        rec = st.kv_get(f"consent:{c['hash']}")
+        ev = st.audit_get(c.get("consent_event_id") or "")
+        if not rec or not ev or rec.get("consent_event_id") != c.get("consent_event_id") or c["hash"] not in ev["data"]:
+            return None
+        if rule and (rule.get("consent") or {}).get("consent_event_id") != c["consent_event_id"]:
+            return None
+        return {k: rec.get(k) for k in ("text", "hash", "shown_at", "accepted_at", "channel", "evidence", "offer_id",
+                                        "consent_event_id")} | {"audit_event_at": ev["ts"],
+                                                                "audit_chain_ok": st.verify_audit(),
+                                                                "store_rule": rule["id"] if rule else None}
 
     def export_markdown(self, case_id: str) -> str:
         pack = self.evidence(case_id)
