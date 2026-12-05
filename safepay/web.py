@@ -163,6 +163,7 @@ def state(merchant: str):
                        for e in s.events(30)],
             "ledger": s.ledger()[-30:],
             "subscriptions": k.billing.all()[-20:], "billing": k.billing.stats(),
+            "risk": __import__("safepay.agent", fromlist=["risk_state"]).risk_state(k.c),
             "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
             "storage": s.db.kind + (" (fallback: postgres unavailable)" if s.db.kind != "postgres" and
                                     os.environ.get("DATABASE_URL") else ""),
@@ -233,6 +234,23 @@ async def webhook(merchant: str, req: Request):
         return k.c.events.handle_webhook(await req.json())
     except Exception as e:  # YooKassa retries on non-2xx; a broken body must not loop forever
         return JSONResponse({"accepted": False, "reason": type(e).__name__}, status_code=200)
+
+
+@app.get("/api/{merchant}/risk")
+def risk_overview(merchant: str):
+    from .agent import risk_state
+    return risk_state(kit(merchant).c)
+
+
+@app.get("/api/{merchant}/risk/{order_id}")
+def risk_explain(merchant: str, order_id: str, explain: int = 0):
+    k = kit(merchant)
+    if not k.c.store.get_order(order_id):
+        raise HTTPException(404, "order not found")
+    if explain:
+        return k.c.risk.explain(order_id)
+    o = k.c.store.get_order(order_id)
+    return (o.get("extra") or {}).get("risk") or k.c.risk.score(o).as_dict()
 
 
 @app.post("/api/{merchant}/subscriptions")

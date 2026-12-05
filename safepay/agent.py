@@ -75,6 +75,9 @@ OWNER_TOOLS = [
     _fn("list_approvals", "Заявки, ожидающие решения владельца", {}),
     _fn("list_orders", "Заказы магазина с фильтром по статусу", {"status": {"type": "string"}}),
     _fn("list_subscriptions", "Подписки магазина, MRR, просрочки", {}),
+    _fn("risk_overview", "Риск по каналам агентов (чат, MCP, x402) и подозрительные заказы", {}),
+    _fn("explain_risk", "Объяснить оценку риска заказа: сигналы и что проверить",
+        {"order_id": {"type": "string"}}, ["order_id"]),
     _fn("run_billing", "Провести списания по подпискам, срок которых наступил (в рамках recurring-мандатов)", {}),
     _fn("propose_refund", "Предложить возврат по заказу. Деньги не двигаются: создаётся карточка для решения "
         "владельца в approval gateway.", {"order_id": {"type": "string"}, "reason": {"type": "string"},
@@ -103,6 +106,8 @@ TOOL_ANNOTATIONS: dict[str, dict] = {
     "list_subscriptions": {"readOnlyHint": True},
     "run_billing": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
                     "guard": "recurring mandate per charge"},
+    "risk_overview": {"readOnlyHint": True},
+    "explain_risk": {"readOnlyHint": True},
     "issue_mandate": {"readOnlyHint": False, "destructiveHint": False},
     "mandate_budget": {"readOnlyHint": True},
     "run_autopilot": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
@@ -122,6 +127,16 @@ ROLE_TOOLS = {
     "customer": CUSTOMER_TOOLS,
     "owner": OWNER_TOOLS,
 }
+
+
+def risk_state(commerce) -> dict:
+    flagged = [{"order_id": o["order_id"], "customer": o["customer"], "amount": o["amount"], "status": o["status"],
+                "score": o["extra"]["risk"]["score"], "level": o["extra"]["risk"]["level"],
+                "signals": [x["detail"] for x in o["extra"]["risk"]["signals"]]}
+               for o in commerce.store.orders() if (o.get("extra") or {}).get("risk", {}).get("level") in
+               ("medium", "high")]
+    return {"channels": commerce.risk.channels(), "flagged": flagged[-20:],
+            "thresholds": {"warn_at": commerce.risk.warn_at, "review_at": commerce.risk.review_at}}
 
 
 def tool_manifest() -> dict:
@@ -170,6 +185,7 @@ class Kit:
         self.c, self.llm, self.refunds, self.autopilot = commerce, llm, refunds, autopilot
         from .subscriptions import Billing
         self.billing = Billing(commerce)
+        commerce.risk.llm = llm
         self._default_mandate = default_mandate_id or (lambda: None)
         self.sessions: dict[str, list[dict]] = {}
 
@@ -225,6 +241,14 @@ class Kit:
 
     def _owner_list_subscriptions(self, actor):
         return {"ok": True, **self.billing.stats(), "items": self.billing.all()}
+
+    def _owner_risk_overview(self, actor):
+        return {"ok": True, **risk_state(self.c)}
+
+    def _owner_explain_risk(self, actor, order_id):
+        if not self.c.store.get_order(order_id):
+            return {"ok": False, "error": "заказ не найден"}
+        return {"ok": True, **self.c.risk.explain(order_id)}
 
     def _owner_run_billing(self, actor):
         return {"ok": True, **self.billing.tick()}

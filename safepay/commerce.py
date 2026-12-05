@@ -68,6 +68,8 @@ class Commerce:
         self.intents = IntentStore(store, cfg.merchant_id)
         self.events = events or EventGateway(store, mcp)
         self.events.handlers.append(self._on_event)
+        from .risk import RiskEngine
+        self.risk = RiskEngine(self)
 
     # --- state machine --------------------------------------------------
     def _move(self, order: dict, new: str, **fields) -> dict:
@@ -172,6 +174,18 @@ class Commerce:
         if self._spent_today() + Decimal(order["amount"]) > self.cfg.daily_cap:
             self.store.audit("policy", "checkout.denied", {"order_id": order_id, "reason": "daily_cap"})
             return Result(False, "denied", f"превышен дневной лимит магазина {self.cfg.daily_cap}")
+
+        if customer_email and not (order.get("extra") or {}).get("email"):
+            order = self.store.update_order(order_id, extra={**(order.get("extra") or {}), "email": customer_email})
+        if not owner_approved and self.risk.enabled:
+            verdict = self.risk.assess(order)
+            order = self._get(order_id)
+            if verdict.level == "high":
+                ap = self._ensure_checkout_approval(order, [verdict.summary()], title="Подозрительный заказ")
+                return Result(False, "pending_approval",
+                              "заказ похож на рискованный — отправил владельцу на проверку, счёт не выставлен",
+                              {"risk": verdict.as_dict(), "approval_id": ap["approval_id"],
+                               "order": self._public(self._get(order_id))})
 
         mandate_id = mandate_id or order.get("mandate_id")
         if mandate_id and mandate_id != order.get("mandate_id"):
@@ -365,14 +379,15 @@ class Commerce:
         issued = sum(1 for o in self.store.orders_by_mandate(mandate_id) if o["status"] in ISSUED)
         return budget_from_ledger(m, self.store.balances(mandate_id), issued).as_dict()
 
-    def _ensure_checkout_approval(self, order: dict, reasons: list[str]) -> dict:
+    def _ensure_checkout_approval(self, order: dict, reasons: list[str], title: str = "Заказ вне мандата агента") -> dict:
         for ap in self.store.approvals("pending"):
             if ap["kind"] == "checkout" and ap["order_id"] == order["order_id"]:
                 return ap
         if order["status"] == "ready_for_payment":
             self._move(order, "pending_approval")
         return self.store.add_approval("checkout", order["order_id"], order["amount"],
-                                       "; ".join(reasons), "approve", "Заказ вне мандата агента")
+                                       "; ".join(reasons), "review" if title != "Заказ вне мандата агента" else "approve",
+                                       title)
 
     def _spent_today(self) -> Decimal:
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")

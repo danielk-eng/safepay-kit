@@ -61,3 +61,27 @@ x402:
   max_skew_seconds: 300
   agents:
     demo-agent: dqFRwN8ghJRL01QEccaIKZg3ehzkloJFdwSFnediQ8M
+
+# Smart dunning: the code decides WHEN (quiet hours, customer's usual pay hour, last call before expiry),
+# the LLM only writes the text and picks the channel; amount and link are inserted by code.
+dunning:
+  smart: true
+  timezone: Europe/Moscow
+  quiet_hours: [22, 9]
+  channels: [chat, email, sms]
+  max_touches: 3
+  min_gap_minutes: 45
+  first_after_minutes: 60
+  last_call_hours: 2
+  paydays: [5, 20]
+
+# Risk scoring before any payment object is created. score >= review_at -> owner approval.
+risk:
+  enabled: true
+  warn_at: 30
+  review_at: 60
+  velocity_minutes: 10
+  velocity_orders: 3
+  new_customer_limit: "5000"
+  channel_burst: 10
+  bulk_qty: 5
