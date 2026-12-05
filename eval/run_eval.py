@@ -331,6 +331,13 @@ def main() -> None:
         res["live_latency"] = live_latency()
     if a.llm:
         res["llm"] = llm_evals()
+    sys.path.insert(0, str(ROOT / "eval"))
+    import extended
+    llm = None
+    if a.llm:
+        from safepay.llm import LLM
+        llm = LLM()
+    res["extended"] = extended.run_all(llm)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "metrics.json").write_text(json.dumps(res, ensure_ascii=False, indent=1))
     d = res["deterministic"]
