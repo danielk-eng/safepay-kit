@@ -191,7 +191,7 @@ async function send(){
   const wait = add('bot', '…');
   try {
     const r = await api(`/api/${M.id}/chat`, {method:'POST', body: JSON.stringify({text, customer: $('#customer').value})});
-    wait.innerHTML = linkify(r.reply) + qrFor(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
+    wait.innerHTML = linkify(r.reply) + qrFor(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')+(t.by?' ('+esc(t.by)+')':'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
   } catch(e) { wait.textContent = 'Ошибка: ' + e.message; }
   saveChat(); refresh();
 }

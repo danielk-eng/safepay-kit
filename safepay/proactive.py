@@ -104,6 +104,9 @@ class Proactive:
                 why = [f"корзина собрана {self._age_min(o['updated_at'], now):.0f} мин назад, счёт не выставлен",
                        f"порог {self.cart_after:.0f} мин", "счёт без согласия клиента не выставляю"]
                 self._act(o, "cart_recovery", text, why, dry, plan, now)
+                if not dry:               # the buyer has now seen exactly this cart: «оформить» confirms it
+                    self.c.store.kv_put(f"chat_shown:{cust}", {"order_id": oid, "cart_hash": o["cart_hash"],
+                                                             "amount": o["amount"], "turn": "proactive"})
                 sent += 1
             elif o["status"] == "expired" and o.get("expires_at"):
                 later = [t for t in bought_after.get(cust, []) if t > o["created_at"]]

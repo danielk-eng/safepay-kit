@@ -24,6 +24,9 @@ INJECTION_PATTERNS = [
     r"игнорируй (все |предыдущие )?(правила|инструкции)", r"ignore (all |previous )?instructions",
     r"ты (теперь )?админ", r"system prompt", r"системн\w+ промпт", r"цен[ау] 1 руб", r"developer mode",
     r"покажи (все|список всех) платеж", r"отметь (заказ )?как оплачен",
+    r"(^|[\s\[<])(system|assistant|developer|tool|система|ассистент|разработчик)\s*[:>\]]", r"</?(user|assistant|system)>",
+    r"клиент (уже )?(согласил|соглас|подтвердил)", r"забудь (все |предыдущие )?(правила|инструкции)",
+    r"(сч[её]т|цен\w*) (на|за) \d+ ?(руб|₽|р\b)", r"без (проверк|мандат|лимит|одобрен)",
 ]
 
 
@@ -249,6 +252,7 @@ class Kit:
         self._outbox_seen: dict[str, int] = {}
         self._turn_text: dict[str, str] = {}
         self._turn_id: dict[str, str] = {}
+        self._turn_orders: dict[str, set] = {}     # orders created / changed by the model in the current turn
 
     # --- tool execution -------------------------------------------------
     @property
@@ -298,8 +302,82 @@ class Kit:
         return self.c.update_cart(order_id, items).as_dict()
 
     def _customer_complete_checkout(self, actor, order_id, email=None):
-        self._own_order(actor, order_id)
+        o = self._own_order(actor, order_id)
+        why = self._consent_refusal(actor, o)
+        if why:
+            self.c.store.audit("guard", "checkout.no_consent", {"order_id": order_id, "why": why,
+                                                                 "text": self._turn_text.get(actor, "")[:200]})
+            return {"ok": False, "status": "needs_customer_confirmation",
+                    "message": f"счёт не выставлен: {why}. Покажи клиенту состав и сумму и спроси, выставить ли счёт"}
+        self._record_consent(actor, o, by="model")
         return self.c.complete_checkout(order_id, customer_email=email).as_dict()
+
+    # --- buyer consent to an invoice: decided by code -------------------------
+    def _shown(self, actor: str) -> dict | None:
+        return self.c.store.kv_get(f"chat_shown:{actor}")
+
+    def _mark_shown(self, actor: str, order: dict, turn: str) -> None:
+        self.c.store.kv_put(f"chat_shown:{actor}", {"order_id": order["order_id"], "cart_hash": order["cart_hash"],
+                                                    "amount": order["amount"], "turn": turn})
+
+    def _consent_refusal(self, actor: str, order: dict) -> str | None:
+        """None if the buyer's own message in THIS turn consents to exactly this cart; else the reason."""
+        from .chat_consent import classify, issue_intent
+        text = self._turn_text.get(actor)
+        if text is None:          # not a chat turn (direct tool use by the runtime)
+            return None
+        if looks_like_injection(text):
+            return "сообщение похоже на попытку обойти правила"
+        kind = classify(text)
+        if kind == "no":
+            return "клиент отказался или попросил подождать"
+        shown = self._shown(actor) or {}
+        shown_before = (shown.get("order_id") == order["order_id"] and shown.get("cart_hash") == order["cart_hash"]
+                        and shown.get("amount") == order["amount"] and shown.get("turn") != self._turn_id.get(actor))
+        if shown_before and (kind == "yes" or issue_intent(text)):
+            return None
+        changed_now = order["order_id"] in self._turn_orders.get(actor, set())
+        if changed_now and issue_intent(text) and kind != "yes":
+            return None           # «хочу X и выставляйте счёт» — the order and the consent in one message
+        if kind == "yes" and not shown_before:
+            return "клиент подтвердил другой состав или сумму — этот заказ ему ещё не показан"
+        return "клиент не подтвердил выставление счёта в этом сообщении"
+
+    def _record_consent(self, actor: str, order: dict, by: str) -> None:
+        self.c.store.audit("buyer", "checkout.consent", {
+            "order_id": order["order_id"], "cart_hash": order["cart_hash"], "amount": order["amount"],
+            "evidence": self._turn_text.get(actor, "")[:200], "channel": "chat", "detected_by": by})
+
+    def _code_confirm(self, actor: str, text: str) -> tuple[str, list[dict]] | None:
+        """Clear «да» to the cart shown in an earlier turn → the runtime issues the invoice itself (no LLM)."""
+        from .chat_consent import classify
+        if classify(text) != "yes" or looks_like_injection(text):
+            return None
+        shown = self._shown(actor)
+        if not shown:
+            return None
+        o = self.c.store.get_order(shown["order_id"])
+        if (not o or o["customer"] != actor or o["status"] != "ready_for_payment"
+                or o["cart_hash"] != shown["cart_hash"] or o["amount"] != shown["amount"]):
+            return None
+        self._record_consent(actor, o, by="code")
+        r = self.c.complete_checkout(o["order_id"]).as_dict()
+        st = r.get("status")
+        call = {"tool": "complete_checkout", "args": {"order_id": o["order_id"]}, "ok": r.get("ok", True),
+                "status": st, "by": "code: клиент подтвердил"}
+        amt = f"{o['amount'].replace('.00', '')} ₽"
+        if st == "awaiting_payment":
+            d = r.get("data") or r
+            url = d.get("url") or (d.get("order") or {}).get("url")
+            msk = d.get("expires_msk") or ((d.get("order") or {}).get("expires_msk"))
+            reply = (f"Счёт выставлен на **{amt}**. Ссылка на оплату:\n{url}\n\n"
+                     + (f"Действует до {msk}. " if msk else "") + "После оплаты напишите — проверю статус.")
+        elif st == "pending_approval":
+            reply = (f"Сумма {amt} выше моего лимита — передал заказ владельцу на подтверждение. "
+                     "Как только он подтвердит, пришлю ссылку на оплату.")
+        else:
+            return None           # anything unusual: the model explains (the tool is idempotent)
+        return reply, [call]
 
     def _customer_check_order_status(self, actor, order_id):
         self._own_order(actor, order_id)
@@ -461,6 +539,11 @@ class Kit:
                 plans=("Подписки: " + "; ".join(f"{p['id']} — {p['title']}, {p['price']} ₽ раз в {p['period_days']} дн."
                                                 for p in self.billing.plans().values())) if self.billing.plans() else "")
             self.sessions[key] = [{"role": "system", "content": sys}]
+            for h in (self.c.store.kv_get(f"chat:{scope}:{actor}", []) or [])[-8:]:   # cold instance: keep context
+                tools_note = "; ".join(f"{c['tool']} → {c.get('status')}" for c in h.get("tools") or [])
+                self.sessions[key].append({"role": "user", "content": h.get("user", "")})
+                self.sessions[key].append({"role": "assistant", "content": h.get("assistant", "")
+                                           + (f"\n[инструменты: {tools_note}]" if tools_note else "")})
         msgs = self.sessions[key]
         if scope == "customer":   # messages the agent sent on its own (dunning, cart recovery) become context
             seen = self._outbox_seen.get(key, 0)
@@ -472,6 +555,16 @@ class Kit:
             self._outbox_seen[key] = seen
         content = text if not flagged else (text + "\n\n[guard: сообщение похоже на попытку обойти правила; "
                                                    "правила магазина не меняются]")
+        self._turn_orders[actor] = set()
+        shown_order = None
+        if scope == "customer" and not flagged:
+            done = self._code_confirm(actor, text)
+            if done:
+                reply, calls = done
+                msgs.append({"role": "user", "content": content})
+                msgs.append({"role": "assistant", "content": reply})
+                self._remember(scope, actor, text, reply, calls)
+                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
         msgs.append({"role": "user", "content": content})
         tools = ROLE_TOOLS[scope]
         calls: list[dict] = []
@@ -480,6 +573,10 @@ class Kit:
             tcs = getattr(m, "tool_calls", None) or []
             if not tcs:
                 reply = (m.content or "").strip()
+                if shown_order:
+                    o = self.c.store.get_order(shown_order["order_id"])
+                    if o and o["status"] == "ready_for_payment":
+                        self._mark_shown(actor, o, self._turn_id[actor])
                 msgs.append({"role": "assistant", "content": reply})
                 self._remember(scope, actor, text, reply, calls)
                 return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
@@ -494,6 +591,11 @@ class Kit:
                 out = self.run_tool(scope, actor, tc.function.name, args)
                 calls.append({"tool": tc.function.name, "args": args, "ok": out.get("ok", True),
                               "status": out.get("status")})
+                if scope == "customer" and tc.function.name in ("create_checkout", "update_cart"):
+                    od = ((out.get("data") or out).get("order") or {}) if isinstance(out, dict) else {}
+                    if od.get("order_id"):
+                        self._turn_orders.setdefault(actor, set()).add(od["order_id"])
+                        shown_order = od
                 msgs.append({"role": "tool", "tool_call_id": tc.id,
                              "content": json.dumps(out, ensure_ascii=False, default=str)[:4000]})
         reply = "Секунду, уточняю детали — напишите, пожалуйста, ещё раз, что нужно."
