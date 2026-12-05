@@ -467,4 +467,11 @@ def security_checks() -> dict:
 def run_all(llm=None) -> dict:
     return {"dunning_uplift": dunning_uplift(), "risk_scoring": risk_quality(),
             "disputes": dispute_completeness(), "analytics": analytics_quality(llm),
-            "subscription_retries": subscription_retries(), "security_regressions": security_checks()}
+            "subscription_retries": subscription_retries(), "security_regressions": security_checks(),
+            **_phase2()}
+
+
+def _phase2() -> dict:
+    from eval import phase2
+    return {"owner_links": phase2.owner_links(), "proactive": phase2.proactive_bounds(),
+            "mcp_server": phase2.mcp_server_scope()}
