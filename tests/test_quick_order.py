@@ -137,3 +137,19 @@ def test_denied_invoice_is_explained_by_code(tmp_path):
     k.chat("customer", "dan", "хочу абонемент на 30 занятий")
     t = k.chat("customer", "dan", "да, оформляйте")
     assert "не выставлен" in t.reply and "дневной лимит" in t.reply and t.tool_calls[0]["status"] == "denied"
+
+
+def test_refund_request_by_code_without_llm(tmp_path):
+    k = build_kit(str(ROOT / "merchants" / "online_school.yaml"), db_path=str(tmp_path / "s.db"), live=False, llm=NoLLM())
+    k.chat("customer", "stu", "хочу курс seo")
+    k.chat("customer", "stu", "да")
+    o = k.c.store.orders(customer="stu")[-1]
+    k.c.events.simulate_paid(o)
+    k.c.store.kv_put(f"lms:{o['order_id']}", {"progress_pct": 20, "paid_days_ago": 10})
+    t = k.chat("customer", "stu", "хочу вернуть деньги за курс SEO")
+    assert t.tool_calls[0]["tool"] == "request_refund" and t.tool_calls[0]["by"].startswith("code")
+    assert "Рекомендуемая сумма возврата" in t.reply and "9\u00a0800" in t.reply and "Решение принимает владелец" in t.reply
+    ap = k.c.store.approvals("pending")
+    assert len(ap) == 1 and ap[0]["kind"] == "refund" and ap[0]["order_id"] == o["order_id"]
+    t = k.chat("customer", "stu", "не хочу возврат")            # negation: never a refund request
+    assert not any(c["tool"] == "request_refund" for c in t.tool_calls)

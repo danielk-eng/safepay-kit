@@ -53,7 +53,9 @@ class RefundDesk:
         self.c, self.triage = commerce, triage
         self.gateway = gateway or ApprovalGateway(commerce, executor)
 
-    def request(self, order_id: str, reason: str, amount: str | None = None, customer: str | None = None) -> Result:
+    def request(self, order_id: str, reason: str, amount: str | None = None, customer: str | None = None,
+                explain: bool = True) -> Result:
+        """``explain=False`` skips the LLM triage (chat path by code): the amount still comes from the policy."""
         order = self.c.store.get_order(order_id)
         if not order or (customer and order["customer"] != customer):
             return Result(False, "denied", "заказ не найден")
@@ -84,7 +86,7 @@ class RefundDesk:
         if calc and calc.get("amount") is not None:
             # the published policy is computed by code; the LLM may only explain it
             rules += f"\nРАСЧЁТ ПО ПРАВИЛАМ (код, менять нельзя): {calc['amount']} ₽ — {calc['why']}"
-        if self.triage:
+        if self.triage and explain:
             try:
                 v = self.triage(order, reason, str(req), rules)
                 if v.get("decision") in ("approve", "partial", "deny"):

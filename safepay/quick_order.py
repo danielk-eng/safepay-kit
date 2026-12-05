@@ -31,7 +31,7 @@ def _is_filler(t: str) -> bool:
 
 _PRICE_Q = ("сколько", "стоит", "стоят", "цена", "почем", "стоимость")
 _BDAY = ("рожд", "др")
-_REJECT = re.compile(r"скидк|дешев|дорог|подпис|возвр|верн|статус|оплатил|email|@|почт|\bили\b|\bесли\b|\bбез\b|"
+_REJECT = re.compile(r"дешев|дорог|подпис|возвр|верн|статус|оплатил|email|@|почт|\bили\b|\bесли\b|\bбез\b|"
                      r"\bкроме\b|\bвместо\b|\bещё\b|\bеще\b|\bне\b|\bнет\b|\bно\b|\bа\b|сравн|\bчем\b|какой|какая|"
                      r"\bчто\b.*\bлучше\b|расскаж|посовет|подбер|\bруб|₽|\bза\s+\d|болит|спин", re.I)
 _CATALOG_Q = re.compile(r"^\W*(?:здравствуйте\W+|привет\W+)?(?:а\s+)?(?:какие|что)\s+(?:у\s+вас\s+)?(?:есть|имеется|предлагаете)"
@@ -105,6 +105,8 @@ def understand(text: str, cfg) -> Understood | None:
     """A plain order / catalog question, or None (free-form: the model handles it)."""
     if not text or len(text) > 200 or _REJECT.search(text):
         return None
+    if re.search(r"скидк", text, re.I) and not re.search(r"рожд", text, re.I):
+        return None                               # bargaining belongs to negotiate_price (a model + policy turn)
     if _CATALOG_Q.search(text) and not any(c.isdigit() for c in text):
         return Understood("catalog")
     toks = _normalize(_tokens(text), cfg)
@@ -152,6 +154,8 @@ def understand(text: str, cfg) -> Understood | None:
             continue
         if _MORNING.match(t):
             morning = used[i] = True
+        elif t.startswith("скидк"):
+            used[i] = True                        # «…у меня день рождения, дайте скидку»: the claim is noted, not applied
         elif t.startswith(_BDAY):
             note, used[i] = "birthday", True
         elif t in _PRICE_Q:
@@ -183,6 +187,17 @@ def understand(text: str, cfg) -> Understood | None:
     if morning and not any(i.get("morning") for i in items):
         return None                               # «утренний» on something without a morning option
     return Understood("cart", items, note)
+
+
+def mentioned_skus(text: str, cfg) -> set[str]:
+    """Catalog items a message names (aliases and word forms), e.g. «верните деньги за курс SEO» → {course-seo}."""
+    toks = _normalize(_tokens(text), cfg)
+    stems, out = [_stem(t) for t in toks], set()
+    for st, it in _aliases(cfg):
+        n = len(st)
+        if any(stems[i:i + n] == st for i in range(len(toks) - n + 1)):
+            out.add(it.sku)
+    return out
 
 
 def parse(text: str, cfg) -> list[dict] | None:

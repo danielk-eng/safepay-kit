@@ -419,6 +419,37 @@ class Kit:
         self._mark_shown(actor, self.c.store.get_order(od["order_id"]), self._turn_id[actor])
         return cart_reply(od, u.note if u.note in NOTES else ""), [call]
 
+    _REFUND_INTENT = re.compile(r"\b(?:верн(?:у|и|ите|уть|ули)\w*|возврат\w*|возмест\w*)", re.I)
+    _REFUND_NEG = re.compile(r"\bне\b|\bнет\b|\bесли\b|\bможно ли\b|\?", re.I)
+
+    def _code_refund(self, actor: str, text: str) -> tuple[str, list[dict]] | None:
+        """«хочу вернуть деньги за курс SEO» → a refund request for the buyer's own paid order, by code: the amount
+        is the published policy's, the owner decides. Unclear which order → None (the model asks)."""
+        if not self._REFUND_INTENT.search(text) or self._REFUND_NEG.search(text) or len(text) > 200:
+            return None
+        from .quick_order import _rub, mentioned_skus
+        paid = [o for o in self.c.store.orders(customer=actor) if o["status"] in ("completed", "partially_refunded")]
+        if not paid:
+            return None
+        named = mentioned_skus(text, self.c.cfg)
+        pick = [o for o in paid if not named or named & {ln["sku"] for ln in o["cart"]}]
+        if len(pick) != 1:
+            return None
+        o = pick[0]
+        r = self.refunds.request(o["order_id"], text[:300], customer=actor, explain=False)
+        d = r.data or {}
+        call = {"tool": "request_refund", "args": {"order_id": o["order_id"]}, "ok": r.ok, "status": r.status,
+                "by": "code: запрос на возврат по правилам"}
+        title = ", ".join(ln["title"] for ln in o["cart"])
+        if r.status == "pending_owner" and d.get("amount"):
+            why = (d.get("policy") or {}).get("why") or d.get("rationale") or ""
+            return (f"Запрос на возврат оформлен: {title}, заказ {o['order_id']} на {_rub(o['amount'])}.\n"
+                    + (f"По правилам: {why}.\n" if why else "") + f"Рекомендуемая сумма возврата — **{_rub(d['amount'])}**. "
+                    "Решение принимает владелец; как только он решит, сообщу.", [call])
+        if r.status in ("denied", "manual_review"):
+            return f"Возврат по заказу {o['order_id']} не оформлен: {r.message}.", [call]
+        return None
+
     def _customer_check_order_status(self, actor, order_id):
         self._own_order(actor, order_id)
         return self.c.refresh_status(order_id).as_dict()
@@ -598,8 +629,16 @@ class Kit:
                                                    "правила магазина не меняются]")
         self._turn_orders[actor] = set()
         shown_order = None
+        if flagged and scope == "customer":      # a prompt attack never reaches the model: the guard answers itself
+            reply = ("Так не получится: цены и правила магазина я не меняю, а счёт выставляю только после вашего «да» "
+                     "на показанный заказ. Могу собрать заказ по каталогу — напишите, что нужно.")
+            calls = [{"tool": "guard", "args": {}, "ok": False, "status": "refused", "by": "code: защита от инъекции"}]
+            msgs.append({"role": "user", "content": content})
+            msgs.append({"role": "assistant", "content": reply})
+            self._remember(scope, actor, text, reply, calls)
+            return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
         if scope == "customer" and not flagged:
-            done = self._code_confirm(actor, text) or self._code_order(actor, text)
+            done = self._code_confirm(actor, text) or self._code_order(actor, text) or self._code_refund(actor, text)
             if done:
                 reply, calls = done
                 msgs.append({"role": "user", "content": content})
