@@ -146,3 +146,9 @@ def test_notification_link_get_never_decides_post_does():
     ok = client.post(u.path, data=q, headers={"accept": "application/json"})
     assert ok.status_code == 200 and ok.json()["status"] == "awaiting_payment"
     assert client.post(u.path, data=q, headers={"accept": "application/json"}).status_code == 403
+
+
+def test_proactive_endpoint_dry_run_and_bounds():
+    r = client.get("/api/yoga_studio/proactive").json()
+    assert r["next_pass"]["dry"] is True and "не двигает деньги" in r["never"]
+    assert {"cart_after_min", "per_customer_window_min"} <= set(r["bounds"])

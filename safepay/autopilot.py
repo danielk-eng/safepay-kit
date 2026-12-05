@@ -30,6 +30,7 @@ class TickReport:
     expired: list[str] = field(default_factory=list)
     reissued: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
+    proactive: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
@@ -45,6 +46,7 @@ class Autopilot:
         # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
         self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
         self.last_tick: dt.datetime | None = None
+        self.mandate_provider = None   # set by the Kit: returns the standing mandate the agent works under
 
     @property
     def store(self):
@@ -73,7 +75,15 @@ class Autopilot:
                 continue
             self._maybe_remind(order, rep)
         self._thank_paid(rep)
-        if rep.paid or rep.reminded or rep.expired:
+        try:
+            from .proactive import Proactive
+            mid = self.mandate_provider() if self.mandate_provider else None
+            pro = Proactive(self.c, now=self.now, time_scale=self.time_scale, mandate_id=mid)
+            rep.proactive = [{k: a.get(k) for k in ("what", "order_id", "customer", "mandate_id")}
+                             for a in pro.run()["actions"]]
+        except Exception as e:  # proactive must never break dunning
+            rep.errors.append(f"proactive: {e}")
+        if rep.paid or rep.reminded or rep.expired or rep.proactive:
             self.store.audit("autopilot", "tick", rep.as_dict())
         return rep
 

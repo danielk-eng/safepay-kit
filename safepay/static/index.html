@@ -99,10 +99,11 @@
       <div class="tabs" id="tabs">
         <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
+      <div class="pane" id="p-pro"><div id="pro" class="mute">…</div></div>
       <div class="pane" id="p-ph"><div id="phone" class="mute">…</div></div>
       <div class="pane" id="p-mcp"><div id="mcpcard" class="mute">…</div></div>
       <div class="pane" id="p-subs">
@@ -198,6 +199,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'dun') loadDunning();
   if (b.dataset.t === 'mcp') loadMcp();
   if (b.dataset.t === 'ph') loadPhone();
+  if (b.dataset.t === 'pro') loadPro();
 });
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
@@ -210,6 +212,17 @@ async function loadDunning(){
       <div class="mono" style="font-size:11px">${it.now.rules.map(r => `${esc(r.rule)}: <b>${RES[r.result] || esc(r.result)}</b> (${esc(r.detail)})`).join(' · ')}</div>
       ${it.history.length ? '<div class="mono" style="font-size:11px">было: ' + it.history.map(h => esc(h.at.slice(11,16) + ' ' + h.channel + ' ' + (h.tone||'') + ' — ' + (h.why||[]).join('; '))).join(' | ') + '</div>' : ''}
     </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
+}
+const PRO = {cart_recovery:'Брошенная корзина', win_back:'Вернуть клиента', mandate_health:'Мандат на исходе'};
+async function loadPro(){
+  const d = await api(`/api/${M.id}/proactive`), b = d.bounds;
+  const row = a => `<div style="border-top:1px solid var(--line);padding:6px 0"><b>${PRO[a.what]||esc(a.what)}</b> ${a.order_id ? '<span class="mono">' + esc(a.order_id) + '</span> ' + esc(a.customer||'') + ' · ' + esc(a.amount||'') + ' ₽' : ''}${a.suggest_budget ? ' → предложить владельцу мандат на ' + esc(a.suggest_budget) + ' ₽' : ''} ${a.ts ? '<span class="mute">' + esc(a.ts.slice(11,16)) + ' UTC</span>' : ''}
+    <div class="mute">почему: ${esc((a.why||[]).join('; '))}</div>${a.text ? '<div style="font-size:12px">«' + esc(a.text) + '»</div>' : ''}${a.note ? '<div class="mute">' + esc(a.note) + '</div>' : ''}</div>`;
+  $('#pro').innerHTML = `<p class="mute" style="margin-top:0">Что агент делает без запроса — каждый проход автопилота. Границы: корзина без счёта ≥ ${b.cart_after_min} мин, истёкший счёт ≥ ${b.winback_after_min} мин, одному клиенту не чаще раза в ${Math.round(b.per_customer_window_min/60)} ч, не больше ${b.max_actions_per_pass} действий за проход, тихие часы магазина (время ×${b.time_scale}). Никогда: ${esc(d.never.join('; '))}.</p>
+    <h3 style="font-size:13px">Сделает на следующем проходе (сухой прогон, ничего не отправлено)</h3>
+    ${d.next_pass.actions.length ? d.next_pass.actions.map(row).join('') : '<p class="mute">ничего</p>'}
+    ${d.next_pass.skipped.length ? '<div class="mute" style="font-size:12px">пропустит: ' + d.next_pass.skipped.map(s => esc((s.order_id||'') + ' — ' + s.why)).join('; ') + '</div>' : ''}
+    <h3 style="font-size:13px">Журнал: сделал сам</h3>${d.journal.length ? d.journal.map(row).join('') : '<p class="mute">пока ничего. Соберите корзину в чате и не оформляйте — через ~30 с агент напомнит сам.</p>'}`;
 }
 async function loadPhone(){
   const d = await api(`/api/${M.id}/notifications`);

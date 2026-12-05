@@ -938,3 +938,22 @@ async def link_decide(merchant: str, aid: str, req: Request):
     return HTMLResponse(_LINK_PAGE.format(color="#1a7f37", title="Готово" if good else "Не применено",
                                           body=_esc(out.get("message") or out.get("status")), form="",
                                           note=f"статус: {_esc(out.get('status'))}"), status_code=200 if good else 403)
+
+
+@app.get("/api/{merchant}/proactive")
+def proactive(merchant: str):
+    """What the agent did on its own (journal) and what it would do on the next pass (dry run, nothing sent)."""
+    from .proactive import Proactive
+    k = kit(merchant)
+    p = Proactive(k.c, now=k.autopilot.now, time_scale=k.autopilot.time_scale, mandate_id=k.mandate_id)
+    journal = []
+    for r in k.c.store.audit_log(400):
+        if r["action"] == "proactive.action":
+            d = json.loads(r["data"]) if isinstance(r["data"], str) else r["data"]
+            journal.append({"ts": r["ts"], **d})
+    return {"bounds": {"cart_after_min": p.cart_after, "winback_after_min": p.winback_after,
+                       "per_customer_window_min": p.cap_window, "max_actions_per_pass": p.max_per_pass,
+                       "time_scale": p.scale, "mandate_low_share": str(p.budget_low)},
+            "never": ["не выставляет счёт без слова клиента", "не даёт скидок", "не двигает деньги",
+                      "не выдаёт мандаты — только предлагает владельцу"],
+            "next_pass": p.run(dry=True), "journal": journal[:30]}
