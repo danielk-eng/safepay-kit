@@ -183,7 +183,9 @@ class Commerce:
         inv = self.mcp.call("get_invoice", {"id": order["invoice_id"]})
         st = inv.get("status")
         if st == "succeeded":
-            order = self.store.update_order(order_id, status="paid", payment_id=inv.get("payment_id"))
+            pd = inv.get("payment_details") or {}
+            pid = inv.get("payment_id") or (pd.get("id") if isinstance(pd, dict) else None)
+            order = self.store.update_order(order_id, status="paid", payment_id=pid)
             self.store.audit("mcp", "invoice.paid", {"order_id": order_id, "invoice_id": order["invoice_id"],
                                                      "amount": order["amount"]})
         elif st in ("canceled", "expired"):
