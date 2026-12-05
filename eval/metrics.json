@@ -369,6 +369,47 @@
    "charges_without_payer_consent_record": "0/10",
    "charges_with_consent": 5,
    "_rerun_at": "2026-12-05 05:56 CST (deterministic, after P0 consent)"
-  }
+  },
+  "usage_billing": {
+   "clients": 200,
+   "duplicate_events_ignored": 549,
+   "duplicate_rub_not_charged": "637100.00",
+   "events_refused_over_cap": 146,
+   "wrong_amounts": 0,
+   "double_invoices": 0,
+   "invoices_via_mcp": 105,
+   "within_mandate": 105,
+   "over_mandate_to_owner": 95,
+   "billed_rub": "1597350.00",
+   "unit_price": "1150.00",
+   "cap_units": 40
+  },
+  "kya": {
+   "agents": 120,
+   "deadbeats": 30,
+   "orders_per_agent": 8,
+   "deadbeat_invoices": {
+    "kya": 101,
+    "per_business_only": 240
+   },
+   "deadbeat_invoice_rub": {
+    "kya": "1120950.00",
+    "per_business_only": "2806050.00"
+   },
+   "honest_held_for_owner": {
+    "kya": "0/720",
+    "per_business_only": "0/720"
+   },
+   "note": "агент = ключ Ed25519; один ключ под разными именами в двух бизнесах — один агент"
+  },
+  "qr": {
+   "rendered": 300,
+   "decoded_exact": "300/300",
+   "attacks": 110,
+   "attacks_refused": 110,
+   "legit_qr": "20/20",
+   "renderer": "segno (pure Python)"
+  },
+  "_phase2_rerun": "05.12 09:25 CST (usage_billing, kya, qr)"
  }
 }
