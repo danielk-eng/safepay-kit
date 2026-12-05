@@ -30,7 +30,7 @@ def test_paid_invoice_closed_and_customer_thanked(env):
     oid = _issue(env)
     env.mcp.pay_invoice(env.store.get_order(oid)["invoice_id"])
     rep = ap.tick()
-    assert rep.paid == [oid] and env.store.get_order(oid)["status"] == "paid"
+    assert rep.paid == [oid] and env.store.get_order(oid)["status"] == "completed"
     assert "получена" in env.store.outbox("anna")[-1]["text"]
 
 
@@ -54,7 +54,7 @@ def test_reconcile_finds_foreign_payment_and_degrades_on_refunds(env):
     env.mcp.payments["x" * 36] = {"id": "x" * 36, "status": "succeeded", "amount": {"value": "777.00"},
                                   "description": "ручной платёж", "created_at": "2099-01-01T00:00:00.000Z"}
     rep = ap.reconcile()
-    assert env.store.get_order(oid)["status"] == "paid"
+    assert env.store.get_order(oid)["status"] == "completed"
     assert any("без заказа" in a for a in rep["anomalies"])
 
 

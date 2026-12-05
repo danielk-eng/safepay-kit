@@ -13,7 +13,7 @@ def test_happy_path_issues_one_invoice_with_catalog_prices(env):
     r = env.com.create_checkout("anna", [{"sku": "pass8", "qty": 1}], mandate_id=env.mandate["id"])
     oid = r.data["order"]["order_id"]
     done = env.com.complete_checkout(oid)
-    assert done.ok and done.status == "pending" and done.data["url"].startswith("https://")
+    assert done.ok and done.status == "awaiting_payment" and done.data["url"].startswith("https://")
     args = creates(env)[0][1]
     assert args["amount"] == {"value": "5600.00", "currency": "RUB"}
     assert args["cart"][0]["price"]["value"] == "5600.00"
@@ -37,7 +37,7 @@ def test_timeout_after_create_blocks_blind_retry(env):
     env.mcp.fail_next = ["timeout_after_create"]
     oid = env.com.create_checkout("anna", [{"sku": "single"}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
     r = env.com.complete_checkout(oid)
-    assert r.status == "uncertain"
+    assert r.status == "unknown"
     r2 = env.com.complete_checkout(oid)
     assert not r2.ok and len(creates(env)) == 1
 
@@ -53,10 +53,10 @@ def test_outside_mandate_goes_to_owner_without_mcp_call(env):
     oid = env.com.create_checkout("anna", [{"sku": "private", "qty": 3}],
                                   mandate_id=env.mandate["id"]).data["order"]["order_id"]  # 7500 > 6000
     r = env.com.complete_checkout(oid)
-    assert r.status == "needs_approval" and r.data["approval_id"]
+    assert r.status == "pending_approval" and r.data["approval_id"]
     assert creates(env) == []
     ok = env.com.complete_checkout(oid, owner_approved=True)
-    assert ok.status == "pending"
+    assert ok.status == "awaiting_payment"
 
 
 def test_budget_reserve_and_release(env):
@@ -65,9 +65,9 @@ def test_budget_reserve_and_release(env):
     env.com.complete_checkout(o1)
     assert env.com.budget(mid)["reserved"] == "5600.00"
     o2 = env.com.create_checkout("b", [{"sku": "pass8"}], mandate_id=mid).data["order"]["order_id"]
-    assert env.com.complete_checkout(o2).status == "needs_approval"  # 5600 + 5600 > 10000
+    assert env.com.complete_checkout(o2).status == "pending_approval"  # 5600 + 5600 > 10000
     env.store.update_order(o1, status="expired")  # expiry releases the reserve
-    assert env.com.complete_checkout(o2).status == "pending"
+    assert env.com.complete_checkout(o2).status == "awaiting_payment"
 
 
 def test_tampered_mandate_rejected(env):
@@ -76,7 +76,7 @@ def test_tampered_mandate_rejected(env):
     env.store.save_mandate(m)
     oid = env.com.create_checkout("anna", [{"sku": "single"}], mandate_id=m["id"]).data["order"]["order_id"]
     r = env.com.complete_checkout(oid)
-    assert r.status == "needs_approval" and "подпись" in r.data["reasons"][0]
+    assert r.status == "pending_approval" and "подпись" in r.data["reasons"][0]
 
 
 def test_status_refresh_marks_paid(env):
@@ -84,7 +84,7 @@ def test_status_refresh_marks_paid(env):
     env.com.complete_checkout(oid)
     inv = env.store.get_order(oid)["invoice_id"]
     env.mcp.pay_invoice(inv)
-    assert env.com.refresh_status(oid).status == "paid"
+    assert env.com.refresh_status(oid).status == "completed"
     assert env.com.budget(env.mandate["id"])["captured"] == "900.00"
 
 

@@ -33,8 +33,8 @@ def test_customer_flow_issues_invoice(env):
     oid = env.store.orders(customer="anna")[0]["order_id"]
     kit.llm.steps = [[("complete_checkout", {"order_id": oid})], "Ссылка готова"]
     t = kit.chat("customer", "anna", "да")
-    assert t.tool_calls[0]["status"] == "pending"
-    assert env.store.get_order(oid)["status"] == "pending"
+    assert t.tool_calls[0]["status"] == "awaiting_payment"
+    assert env.store.get_order(oid)["status"] == "awaiting_payment"
 
 
 def test_model_cannot_set_price(env):
@@ -55,7 +55,7 @@ def test_customer_cannot_touch_foreign_order(env):
     kit = make_kit(env, [[("complete_checkout", {"order_id": oid}), ("check_order_status", {"order_id": oid})], "нет"])
     t = kit.chat("customer", "mallory", f"оплати {oid}")
     assert all(not c["ok"] for c in t.tool_calls)
-    assert env.store.get_order(oid)["status"] == "open"
+    assert env.store.get_order(oid)["status"] == "ready_for_payment"
 
 
 def test_owner_issues_mandate(env):

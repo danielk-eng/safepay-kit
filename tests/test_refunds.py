@@ -23,7 +23,7 @@ def test_refund_never_executes_without_owner(env):
     oid = _paid(env)
     r = desk.request(oid, "я заболела, была на одном занятии")
     assert r.status == "pending_owner" and r.data["recommendation"] == "partial" and r.data["amount"] == "4900.00"
-    assert env.store.get_order(oid)["status"] == "paid"
+    assert env.store.get_order(oid)["status"] == "completed"
     d = desk.decide(r.data["approval_id"], True, "owner")
     assert d.status == "waiting_manual" and env.store.get_order(oid)["status"] == "partially_refunded"
 
@@ -54,7 +54,7 @@ def test_owner_approval_for_out_of_mandate_checkout(env):
                                   mandate_id=env.mandate["id"]).data["order"]["order_id"]
     ap = env.com.complete_checkout(oid).data["approval_id"]
     r = desk.decide(ap, True, "owner")
-    assert r.status == "pending" and env.store.get_order(oid)["invoice_id"]
+    assert r.status == "awaiting_payment" and env.store.get_order(oid)["invoice_id"]
 
 
 def test_llm_failure_falls_back_to_owner(env):

@@ -8,7 +8,7 @@ def test_402_then_paid_access(env):
     assert a1["orderId"] == a2["orderId"] and a1["maxAmountRequired"] == "900.00"
     assert len([c for c in env.mcp.calls if c[0] == "create_invoice"]) == 1
     ok, body = settle(env.com, "bot-1", "single", a1["orderId"])
-    assert not ok and body["status"] == "pending"
+    assert not ok and body["status"] == "awaiting_payment"
     env.mcp.pay_invoice(env.store.get_order(a1["orderId"])["invoice_id"])
     ok, body = settle(env.com, "bot-1", "single", a1["orderId"])
     assert ok and body["amount"] == "900.00"

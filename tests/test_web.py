@@ -22,9 +22,9 @@ def test_feed_and_checkout_api_idempotent():
     oid = a["order"]["order_id"]
     c1 = client.post(f"/api/online_school/checkout/{oid}/complete").json()
     c2 = client.post(f"/api/online_school/checkout/{oid}/complete").json()
-    assert c1["status"] == "pending" and c2["replayed"]
+    assert c1["status"] == "awaiting_payment" and c2["replayed"]
     paid = client.post(f"/api/online_school/demo/pay/{oid}").json()
-    assert paid["status"] == "paid"
+    assert paid["status"] == "completed"
 
 
 def test_state_and_audit():
@@ -35,3 +35,35 @@ def test_state_and_audit():
 def test_chat_without_llm_is_503():
     r = client.post("/api/yoga_studio/chat", json={"text": "привет"})
     assert r.status_code == 503
+
+
+def test_sandbox_payment_and_state_survive_runtime_rebuild():
+    import safepay.web as web
+    body = {"customer": "agent-y", "items": [{"sku": "trial"}], "idempotency_key": "ext-2"}
+    oid = client.post("/api/yoga_studio/checkout", json=body).json()["order"]["order_id"]
+    assert client.post(f"/api/yoga_studio/checkout/{oid}/complete").json()["status"] == "awaiting_payment"
+    r = client.post(f"/api/yoga_studio/sandbox/simulate-paid/{oid}", json={}).json()
+    assert r["sandbox"] and r["order"]["status"] == "completed"
+    assert client.post(f"/api/yoga_studio/sandbox/simulate-paid/{oid}", json={}).status_code == 409
+    web._kits.clear()   # cold start: new runtime, same durable store
+    s = client.get("/api/yoga_studio/state").json()
+    o = next(o for o in s["orders"] if o["order_id"] == oid)
+    assert o["status"] == "completed" and any(e["source"] == "sandbox" for e in s["events"])
+    assert {"reserve", "capture"} <= {e["type"] for e in s["ledger"] if e["order_id"] == oid}
+    assert s["cart_mandates"] and s["intents"] and s["storage"] == "sqlite"
+
+
+def test_favicon_and_tools_manifest():
+    assert client.get("/favicon.ico").status_code == 200
+    m = client.get("/api/tools").json()
+    assert m["human_only"] and all(not t.get("destructiveHint") for t in m["owner"])
+
+
+def test_x402_endpoint_requires_signed_agent():
+    import hashlib
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from safepay.x402 import sign_request
+    assert client.get("/x402/yoga_studio/trial").status_code == 401
+    key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"safepay-demo-agent").digest())
+    r = client.get("/x402/yoga_studio/trial", headers=sign_request(key, "demo-agent", "GET", "/x402/yoga_studio/trial"))
+    assert r.status_code == 402 and r.json()["accepts"][0]["payer"] == "demo-agent"
