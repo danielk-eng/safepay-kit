@@ -9,7 +9,11 @@ from .autopilot import Autopilot
 from .commerce import Commerce
 from .config import MerchantConfig, load_config
 from .fake_mcp import FakeYooKassaMCP
-from .llm import LLM
+from .llm import LLM, provider_config
+
+
+def _llm_configured() -> bool:
+    return provider_config()["configured"]
 from .approvals import ApprovalGateway, default_executor
 from .events import EventGateway
 from .mandates import MandateSigner, budget_state, check_open_mandate, new_open_mandate
@@ -49,7 +53,7 @@ def build_kit(merchant_path: str | None = None, db_path: str | None = None, live
     signer = MandateSigner()
     events = EventGateway(store, mcp)
     commerce = Commerce(cfg, mcp, store, signer, events)
-    if llm is None and os.environ.get("LLM_API_KEY"):
+    if llm is None and _llm_configured():
         llm = LLM()
     gateway = ApprovalGateway(commerce, default_executor(store))
     refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, gateway=gateway)

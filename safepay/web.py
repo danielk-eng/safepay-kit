@@ -14,6 +14,11 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .runtime import build_kit
+from .llm import provider_config
+
+
+def _llm_configured() -> bool:
+    return provider_config()["configured"]
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 _ORDER = ["yoga_studio", "online_school"]
@@ -211,7 +216,7 @@ def merchants():
         k = kit(mid)
         out.append({"id": mid, "merchant_id": k.c.cfg.merchant_id, "name": k.c.cfg.name, "owner": k.c.cfg.owner_name,
                     "source": k.c.cfg.section("merchant").get("source", ""),
-                    "live": k.live,
+                    "live": k.live, "llm": {x: provider_config()[x] for x in ("provider", "model", "ru_hosted", "configured")},
                     "catalog": k.c.product_feed(), "refund_rules": k.c.cfg.refunds.rules,
                     "mandate_id": k.mandate_id})
     return out
@@ -449,7 +454,7 @@ async def onboarding_draft(req: Request):
     from .onboarding import draft_from_description
     b = await req.json()
     llm = next((k.llm for k in _kits.values() if getattr(k, "llm", None)), None)
-    if llm is None and os.environ.get("LLM_API_KEY"):
+    if llm is None and _llm_configured():
         from .llm import LLM
         llm = LLM()
     return draft_from_description(str(b.get("description", "")), llm)
