@@ -10,6 +10,7 @@ Runs without a human. Every tick:
 from __future__ import annotations
 
 import datetime as dt
+import os
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Callable
@@ -38,15 +39,20 @@ class TickReport:
 
 
 class Autopilot:
-    def __init__(self, commerce: Commerce, now: Callable[[], dt.datetime] | None = None):
+    def __init__(self, commerce: Commerce, now: Callable[[], dt.datetime] | None = None,
+                 time_scale: float | None = None):
         self.c = commerce
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
+        # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
+        self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
+        self.last_tick: dt.datetime | None = None
 
     @property
     def store(self):
         return self.c.store
 
     def tick(self) -> TickReport:
+        self.last_tick = self.now()
         rep = TickReport()
         for order in self.store.orders(status="pending"):
             rep.checked += 1
@@ -77,7 +83,7 @@ class Autopilot:
         if n >= len(sched):
             return
         age_min = (self.now() - _parse(order["created_at"])).total_seconds() / 60
-        if age_min < sched[n]:
+        if age_min * self.time_scale < sched[n]:
             return
         left = ""
         if order.get("expires_at"):

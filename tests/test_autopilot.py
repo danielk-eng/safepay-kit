@@ -56,3 +56,11 @@ def test_reconcile_finds_foreign_payment_and_degrades_on_refunds(env):
     rep = ap.reconcile()
     assert env.store.get_order(oid)["status"] == "paid"
     assert any("без заказа" in a for a in rep["anomalies"])
+
+
+def test_time_scale_speeds_up_reminders_for_demo(env):
+    clock = {"t": dt.datetime.now(dt.timezone.utc)}
+    ap = Autopilot(env.com, now=lambda: clock["t"], time_scale=60)
+    oid = _issue(env)
+    clock["t"] += dt.timedelta(seconds=61)
+    assert ap.tick().reminded == [oid]
