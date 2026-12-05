@@ -77,7 +77,7 @@ class Briefing:
     def template(self, f: dict) -> str:
         y, d = f["yesterday"], f["decisions"]
         lines = [f"Сводка за {f['date']}",
-                 f"Вчера: выручка {y['gross']} ₽, возвраты {y['refunds']} ₽, чистыми {y['net']} ₽; "
+                 f"За сутки: выручка {y['gross']} ₽, возвраты {y['refunds']} ₽, чистыми {y['net']} ₽; "
                  f"заказов {y['orders']}, оплачено {y['paid']}."]
         if f["unpaid"]["count"]:
             lines.append(f"Не оплачено: {f['unpaid']['count']} счетов на {f['unpaid']['amount']} ₽ "

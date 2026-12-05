@@ -249,6 +249,9 @@ def state(merchant: str):
             "risk": __import__("safepay.agent", fromlist=["risk_state"]).risk_state(k.c),
             "disputes": k.disputes.all()[-10:],
             "mcp_contract": k.c.contract.state(),
+            "wallet": {"keys": len(k.c.store.kv_prefix("wallet:key:")),
+                       "mandates": [{x: r["mandate"].get(x) for x in ("id", "customer", "max_amount", "exp")}
+                                    | {"revoked": r["revoked"]} for r in k.c.wallet.mandates()][-8:]},
             "marketplace": {"sellers": list(k.payouts.balances().values()), "payouts": k.payouts.history()[-10:]}
             if k.payouts.enabled else None,
             "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
