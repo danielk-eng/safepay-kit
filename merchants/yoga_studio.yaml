@@ -44,3 +44,11 @@ refunds:
     - Абонемент: возврат пропорционально неиспользованным занятиям (5600 / 8 = 700 ₽ за занятие).
     - Пробное занятие не возвращается, только перенос.
     - Если студия отменила занятие сама — полный возврат всегда.
+
+# Standing mandate the owner signs for the agent on startup (Human Not Present mode).
+agent_mandate:
+  budget: "50000.00"
+  max_per_order: "6000.00"
+  hours: 168
+  allowed_skus: [trial, single, pass8, private]
+  purpose: Продажа занятий и абонементов в мессенджере

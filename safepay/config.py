@@ -42,6 +42,7 @@ class MerchantConfig:
     refunds: RefundPolicy = field(default_factory=RefundPolicy)
     owner_name: str = "Владелец"
     gateway_id: str | None = None
+    agent_mandate: dict | None = None
 
     def item(self, sku: str) -> CatalogItem | None:
         return next((i for i in self.catalog if i.sku == sku), None)
@@ -87,6 +88,7 @@ def load_config(path: str | os.PathLike | None = None) -> MerchantConfig:
         daily_cap=_dec(pay.get("daily_cap"), "300000"),
         reminder_after_minutes=tuple(rem.get("after_minutes", [60, 360])),
         reissue_expired=bool(rem.get("reissue_expired", True)),
+        agent_mandate=d.get("agent_mandate"),
         refunds=RefundPolicy(
             window_days=int(ref.get("window_days", 14)),
             hard_limit=_dec(ref.get("hard_limit"), "100000"),
