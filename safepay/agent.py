@@ -78,6 +78,11 @@ OWNER_TOOLS = [
     _fn("risk_overview", "Риск по каналам агентов (чат, MCP, x402) и подозрительные заказы", {}),
     _fn("explain_risk", "Объяснить оценку риска заказа: сигналы и что проверить",
         {"order_id": {"type": "string"}}, ["order_id"]),
+    _fn("open_dispute", "Зарегистрировать спор/чарджбэк по заказу (fraud, not_received, not_as_described, duplicate, "
+        "subscription_canceled, other)", {"order_id": {"type": "string"}, "reason": {"type": "string"},
+                                          "note": {"type": "string"}}, ["order_id", "reason"]),
+    _fn("prepare_dispute_response", "Собрать пакет доказательств по спору и черновик ответа банку",
+        {"dispute_id": {"type": "string"}}, ["dispute_id"]),
     _fn("run_billing", "Провести списания по подпискам, срок которых наступил (в рамках recurring-мандатов)", {}),
     _fn("propose_refund", "Предложить возврат по заказу. Деньги не двигаются: создаётся карточка для решения "
         "владельца в approval gateway.", {"order_id": {"type": "string"}, "reason": {"type": "string"},
@@ -107,6 +112,8 @@ TOOL_ANNOTATIONS: dict[str, dict] = {
     "run_billing": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
                     "guard": "recurring mandate per charge"},
     "risk_overview": {"readOnlyHint": True},
+    "open_dispute": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    "prepare_dispute_response": {"readOnlyHint": False, "destructiveHint": False, "guard": "no money movement"},
     "explain_risk": {"readOnlyHint": True},
     "issue_mandate": {"readOnlyHint": False, "destructiveHint": False},
     "mandate_budget": {"readOnlyHint": True},
@@ -186,6 +193,8 @@ class Kit:
         from .subscriptions import Billing
         self.billing = Billing(commerce)
         commerce.risk.llm = llm
+        from .disputes import DisputeDesk
+        self.disputes = DisputeDesk(commerce, llm, self.billing)
         self._default_mandate = default_mandate_id or (lambda: None)
         self.sessions: dict[str, list[dict]] = {}
 
@@ -250,6 +259,19 @@ class Kit:
             return {"ok": False, "error": "заказ не найден"}
         return {"ok": True, **self.c.risk.explain(order_id)}
 
+    def _owner_open_dispute(self, actor, order_id, reason, note=""):
+        try:
+            return {"ok": True, "dispute": self.disputes.open(order_id, reason, source=actor, note=note)}
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+
+    def _owner_prepare_dispute_response(self, actor, dispute_id):
+        try:
+            r = self.disputes.respond(dispute_id)
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, **{k: r[k] for k in ("header", "letter", "position", "completeness", "missing")}}
+
     def _owner_run_billing(self, actor):
         return {"ok": True, **self.billing.tick()}
 
@@ -296,6 +318,19 @@ class Kit:
         return {"ok": True, "status": "pending_owner", "approval_id": ap["approval_id"]}
 
     # --- dialogue -------------------------------------------------------
+    def _remember(self, scope: str, actor: str, text: str, reply: str, calls: list[dict]) -> None:
+        """Durable transcript (last 60 turns): evidence for disputes, context after a cold start."""
+        try:
+            import datetime as dt
+            k = f"chat:{scope}:{actor}"
+            log = self.c.store.kv_get(k, []) or []
+            log.append({"at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                        "user": text[:1000], "assistant": reply[:1500],
+                        "tools": [{"tool": c["tool"], "args": c["args"], "status": c.get("status")} for c in calls]})
+            self.c.store.kv_put(k, log[-60:])
+        except Exception:
+            pass
+
     def chat(self, scope: str, actor: str, text: str, max_steps: int = 6) -> Turn:
         t0 = time.monotonic()
         cfg = self.c.cfg
@@ -321,6 +356,7 @@ class Kit:
             if not tcs:
                 reply = (m.content or "").strip()
                 msgs.append({"role": "assistant", "content": reply})
+                self._remember(scope, actor, text, reply, calls)
                 return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
             msgs.append({"role": "assistant", "content": m.content or "", "tool_calls": [
                 {"id": tc.id, "type": "function", "function": {"name": tc.function.name,

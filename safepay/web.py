@@ -164,6 +164,7 @@ def state(merchant: str):
             "ledger": s.ledger()[-30:],
             "subscriptions": k.billing.all()[-20:], "billing": k.billing.stats(),
             "risk": __import__("safepay.agent", fromlist=["risk_state"]).risk_state(k.c),
+            "disputes": k.disputes.all()[-10:],
             "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
             "storage": s.db.kind + (" (fallback: postgres unavailable)" if s.db.kind != "postgres" and
                                     os.environ.get("DATABASE_URL") else ""),
@@ -292,6 +293,58 @@ async def acp_complete(merchant: str, session_id: str, req: Request):
 @app.post("/acp/v1/{merchant}/checkout_sessions/{session_id}/cancel", tags=["agentic checkout"])
 async def acp_cancel(merchant: str, session_id: str, req: Request):
     return await _acp(req, merchant, lambda s, a, b: s.cancel(a, session_id))
+
+
+# --- disputes (#7) ---------------------------------------------------------------
+@app.get("/api/{merchant}/disputes")
+def disputes_list(merchant: str):
+    return {"items": kit(merchant).disputes.all()}
+
+
+@app.post("/api/{merchant}/disputes")
+async def disputes_open(merchant: str, req: Request):
+    b = await req.json()
+    owner = _owner(req, b)
+    try:
+        return kit(merchant).disputes.open(str(b.get("order_id", "")), str(b.get("reason", "other")),
+                                           source=owner, note=str(b.get("note", "")))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/{merchant}/sandbox/dispute")
+async def sandbox_dispute(merchant: str, req: Request):
+    """SANDBOX ONLY: a bank opens a chargeback on an order (no such MCP event exists in the test shop)."""
+    b = await req.json()
+    try:
+        return kit(merchant).disputes.open(str(b.get("order_id", "")), str(b.get("reason", "fraud")),
+                                           source="bank", note="sandbox chargeback event")
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/{merchant}/disputes/{case_id}/respond")
+async def disputes_respond(merchant: str, case_id: str, req: Request):
+    try:
+        b = await req.json()
+    except Exception:
+        b = {}
+    _owner(req, b)
+    try:
+        return kit(merchant).disputes.respond(case_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.get("/api/{merchant}/disputes/{case_id}/export")
+def disputes_export(merchant: str, case_id: str, format: str = "md"):
+    d = kit(merchant).disputes
+    if not d.get(case_id):
+        raise HTTPException(404, "dispute not found")
+    if format == "json":
+        return d.evidence(case_id)
+    return Response(d.export_markdown(case_id), media_type="text/markdown; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{case_id}.md"'})
 
 
 @app.get("/api/{merchant}/risk")
