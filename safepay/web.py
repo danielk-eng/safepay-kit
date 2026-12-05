@@ -11,7 +11,7 @@ import pathlib
 import threading
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .runtime import build_kit
 
@@ -58,6 +58,24 @@ def _owner(req: Request, body: dict) -> str:
 @app.get("/")
 def index():
     return FileResponse(ROOT / "safepay" / "static" / "index.html")
+
+
+FAVICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" '
+           'fill="#111"/><text x="16" y="22" font-size="16" text-anchor="middle" fill="#fff" '
+           'font-family="sans-serif">S</text></svg>')
+
+
+@app.get("/favicon.ico")
+@app.get("/favicon.svg")
+def favicon():
+    return Response(FAVICON, media_type="image/svg+xml", headers={"cache-control": "public, max-age=86400"})
+
+
+@app.get("/api/tools")
+def tools():
+    """Per-role tool permissions with read-only / destructive annotations."""
+    from .agent import tool_manifest
+    return tool_manifest()
 
 
 @app.get("/api/merchants")
@@ -126,7 +144,7 @@ def state(merchant: str):
     _maybe_tick(k)
     s = k.c.store
     mandates = []
-    for m in s.mandates():
+    for m in s.mandates("intent"):
         try:
             b = k.c.budget(m["id"])
         except Exception:
@@ -136,6 +154,14 @@ def state(merchant: str):
     return {"orders": [k.c._public(o) | {"reminders_sent": o["reminders_sent"], "created_at": o["created_at"]}
                        for o in s.orders()][-50:],
             "approvals": s.approvals()[-30:], "outbox": s.outbox()[-30:], "mandates": mandates,
+            "cart_mandates": [{x: m.get(x) for x in ("id", "intent_mandate_id", "order_id", "amount", "cart_hash",
+                                                     "kid", "iat")} for m in s.mandates("cart")][-20:],
+            "intents": [{x: i[x] for x in ("key", "order_id", "op", "state", "yk_object_id", "attempts", "updated_at")
+                         if x in i} for i in s.intents()][-20:],
+            "events": [{x: e[x] for x in ("received_at", "source", "object_type", "object_id", "status", "order_id")}
+                       for e in s.events(30)],
+            "ledger": s.ledger()[-30:],
+            "storage": s.db.kind,
             "audit": s.audit_log(40), "audit_ok": s.verify_audit(), "live": k.live,
             "mcp_calls": [{"tool": c.tool, "ok": c.ok, "ms": c.ms} for c in getattr(k.c.mcp, "calls", [])[-20:]
                           if hasattr(c, "tool")]}
@@ -167,6 +193,36 @@ async def issue_mandate(merchant: str, req: Request):
                       ("budget", "max_per_order", "hours", "allowed_skus", "purpose") if x in b})
 
 
+@app.post("/api/{merchant}/sandbox/simulate-paid/{order_id}")
+async def sandbox_paid(merchant: str, order_id: str, req: Request):
+    """SANDBOX ONLY. Invoices of the YooKassa test shop cannot be paid, so the owner can inject a
+    labelled payment.succeeded event. It goes through the same event gateway -> state machine -> ledger
+    path as a real get_invoice poll and is marked source="sandbox" in events, ledger and audit."""
+    try:
+        b = await req.json()
+    except Exception:
+        b = {}
+    owner = _owner(req, b)
+    k = kit(merchant)
+    o = k.c.store.get_order(order_id)
+    if not o:
+        raise HTTPException(404, "unknown order")
+    if o["status"] != "awaiting_payment":
+        raise HTTPException(409, f"order is {o['status']}, expected awaiting_payment")
+    k.c.store.audit(owner, "sandbox.simulate_paid", {"order_id": order_id, "invoice_id": o.get("invoice_id")})
+    k.c.events.simulate_paid(o)
+    k.autopilot.tick()
+    return {"ok": True, "sandbox": True, "order": k.c._public(k.c.store.get_order(order_id))}
+
+
+@app.post("/api/{merchant}/orders/{order_id}/resolve")
+async def resolve(merchant: str, order_id: str, req: Request):
+    """Owner resolves an order stuck in `unknown`: attach the invoice id seen in the dashboard, or retry."""
+    b = await req.json()
+    owner = _owner(req, b)
+    return kit(merchant).c.resolve_unknown(order_id, b.get("invoice_id") or None, owner).as_dict()
+
+
 @app.post("/api/{merchant}/demo/pay/{order_id}")
 def demo_pay(merchant: str, order_id: str):
     """Offline mode only: simulate the customer paying the invoice."""
@@ -182,20 +238,23 @@ def demo_pay(merchant: str, order_id: str):
 
 @app.get("/x402/{merchant}/{sku}")
 def x402_resource(merchant: str, sku: str, req: Request):
-    """Pay-per-request resource: HTTP 402 with a YooKassa invoice until paid."""
-    from .x402 import requirements, settle
+    """Pay-per-request resource: Ed25519-signed agent -> HTTP 402 with a YooKassa invoice until paid."""
+    from .x402 import requirements, settle, verify_agent
     k = kit(merchant)
     item = k.c.cfg.item(sku)
     if not item:
         raise HTTPException(404, "unknown sku")
-    client = (req.headers.get("x-client-id") or req.client.host if req.client else "anon")[:64]
+    chk = verify_agent(k.c, "GET", req.url.path, req.headers)
+    if not chk.ok:
+        return JSONResponse({"error": chk.error}, status_code=401)
+    client = chk.agent or "anon"
     pay = req.headers.get("x-payment")
     if pay:
         ok, body = settle(k.c, client, sku, pay)
         if ok:
             return JSONResponse({"resource": {"sku": sku, "title": item.title,
                                               "access": f"Доступ к «{item.title}» открыт"}},
-                                headers={"X-PAYMENT-RESPONSE": json.dumps(body)})
+                                headers={"X-PAYMENT-RESPONSE": json.dumps(body, ensure_ascii=True)})
         return JSONResponse(body, status_code=402)
     return JSONResponse(requirements(k.c, client, sku, k.mandate_id), status_code=402)
 

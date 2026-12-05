@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>SafePay Kit — ИИ-кассир на MCP ЮKassa</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <style>
   :root { --bg:#f6f7f9; --card:#fff; --ink:#1b1f24; --mute:#5c6670; --line:#e3e6ea; --acc:#0b62d6; --ok:#137333; --warn:#b3261e; }
   * { box-sizing:border-box; }
@@ -32,8 +33,10 @@
   table { width:100%; border-collapse:collapse; font-size:13px; }
   th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--mute); font-weight:500; }
-  .st-paid { color:var(--ok); font-weight:600; }
-  .st-needs_approval, .st-uncertain, .st-failed { color:var(--warn); font-weight:600; }
+  .st-completed { color:var(--ok); font-weight:600; }
+  .st-pending_approval, .st-unknown, .st-failed, .st-expired { color:var(--warn); font-weight:600; }
+  button.sandbox { border-color:#8a5a00; background:#fff7e6; color:#8a5a00; font-size:12px; }
+  .tag { font-size:11px; padding:1px 5px; border-radius:4px; background:#fff7e6; color:#8a5a00; }
   .mono { font:12px ui-monospace,Menlo,monospace; }
   .bar { height:8px; background:var(--line); border-radius:4px; overflow:hidden; margin:6px 0; }
   .bar > div { height:100%; background:var(--acc); }
@@ -79,6 +82,13 @@
       <div class="row" style="margin:0 0 8px"><button class="ghost" id="tick">Запустить автопилот</button><button class="ghost" id="recon">Сверка с ЮKassa</button></div>
       <div id="orders"></div>
       <pre id="report" class="mono" style="margin-top:8px"></pre>
+      <p class="mute" style="font-size:12px;margin:8px 0 0">Счета тестового магазина ЮKassa создаются по-настоящему, но оплатить их нельзя
+      («Не удалось оплатить счёт»). Кнопка <span class="tag">sandbox: simulate payment.succeeded</span> — действие владельца для демо:
+      событие идёт тем же путём, что и реальный опрос get_invoice (event gateway → автомат статусов → журнал), и помечено source=sandbox.</p>
+    </div>
+    <div class="grid" style="margin-top:16px">
+      <div class="card"><h2>Event gateway <span class="mute" id="storage"></span></h2><div id="events" class="mono" style="max-height:220px;overflow:auto"></div></div>
+      <div class="card"><h2>Журнал проводок (ledger) и intent store</h2><div id="ledger" class="mono" style="max-height:220px;overflow:auto"></div></div>
     </div>
     <div class="grid" style="margin-top:16px">
       <div class="card"><h2>Сообщения, которые агент отправил сам</h2><div id="outbox"></div></div>
@@ -101,7 +111,8 @@ async function api(path, opts={}) {
 }
 function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function linkify(s){ return esc(s).replace(/(https:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
-function add(cls, html){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').appendChild(d); $('#chat').scrollTop=1e9; return d; }
+function saveChat(){ try { if (M) localStorage['chat_'+M.id] = $('#chat').innerHTML.slice(-60000); } catch(e) {} }
+function add(cls, html){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').appendChild(d); $('#chat').scrollTop=1e9; saveChat(); return d; }
 async function loadMerchants(){
   merchants = await api('/api/merchants');
   $('#merchant').innerHTML = merchants.map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('');
@@ -110,8 +121,9 @@ async function loadMerchants(){
 function setMerchant(id){
   M = merchants.find(m => m.id === id);
   $('#mode').textContent = M.live ? 'боевой режим: реальный MCP ЮKassa (тестовый магазин)' : 'офлайн-режим: эмулятор MCP';
-  $('#chat').innerHTML = ''; window._booted = false; seenOutbox = new Set();
-  add('sys', 'Каталог: ' + M.catalog.map(i => `${i.title} — ${i.price.value} ₽`).join(' · '));
+  $('#chat').innerHTML = localStorage['chat_'+id] || ''; window._booted = false; seenOutbox = new Set();
+  if (!$('#chat').innerHTML) add('sys', 'Каталог: ' + M.catalog.map(i => `${i.title} — ${i.price.value} ₽`).join(' · '));
+  $('#chat').scrollTop = 1e9;
   $('#chips').innerHTML = (CHIPS[id]||[]).map(t => `<button class="ghost">${esc(t)}</button>`).join('');
   [...$('#chips').children].forEach(b => b.onclick = () => { $('#text').value = b.textContent; send(); });
   refresh();
@@ -124,11 +136,22 @@ async function send(){
     const r = await api(`/api/${M.id}/chat`, {method:'POST', body: JSON.stringify({text, customer: $('#customer').value})});
     wait.innerHTML = linkify(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
   } catch(e) { wait.textContent = 'Ошибка: ' + e.message; }
-  refresh();
+  saveChat(); refresh();
 }
+let refreshing = false;
 async function refresh(){
-  if (!M) return;
-  const s = await api(`/api/${M.id}/state`);
+  if (!M || refreshing) return;
+  refreshing = true;
+  try { render(await api(`/api/${M.id}/state`)); }
+  catch(e) { $('#report').textContent = 'Не удалось обновить состояние: ' + e.message; }
+  finally { refreshing = false; }
+}
+const KIND = {refund:'Возврат', checkout:'Заказ вне мандата', cancel:'Отмена платежа', capture:'Подтверждение платежа'};
+async function ownerPost(path, body={}){
+  try { return await api(path, {method:'POST', body: JSON.stringify({...body, pin: localStorage.pin||''})}); }
+  catch(e) { if (String(e.message).includes('PIN')) { const p = prompt('PIN владельца'); if (p) localStorage.pin = p; } else $('#report').textContent = e.message; }
+}
+function render(s){
   $('#mandates').innerHTML = s.mandates.slice(-2).reverse().map(m => {
     const l = m.ledger || {}; const used = (+l.reserved||0)+(+l.captured||0); const pct = Math.min(100, used/(+m.budget||1)*100);
     return `<div><b>${m.id}</b> <span class="mute">выдал: ${esc(m.issued_by)} · до ${esc(m.exp)}</span>
@@ -138,21 +161,25 @@ async function refresh(){
   }).join('<hr>') || '<span class="mute">нет мандата</span>';
   const pend = s.approvals.filter(a => a.status === 'pending');
   $('#approvals').innerHTML = pend.length ? pend.map(a => `<div style="margin-bottom:10px">
-     <b>${a.kind === 'refund' ? 'Возврат' : 'Заказ вне мандата'}</b> ${a.order_id} · <b>${a.amount} ₽</b><br>
+     <b>${KIND[a.kind] || a.kind}</b> ${a.order_id} · <b>${a.amount} ₽</b><br>
      <span class="mute">${esc(a.reason)}</span><br>
      ${a.kind==='refund' ? `ИИ рекомендует: <b>${esc(a.recommendation)}</b> — ${esc(a.rationale)}<br>` : ''}
      <div class="row"><button data-a="${a.approval_id}" data-ok="1">Одобрить</button><button class="no" data-a="${a.approval_id}" data-ok="0">Отклонить</button></div></div>`).join('') : '<span class="mute">нет заявок</span>';
   $('#approvals').querySelectorAll('button').forEach(b => b.onclick = async () => {
-    const pin = localStorage.pin || '';
-    try { await api(`/api/${M.id}/approvals/${b.dataset.a}`, {method:'POST', body: JSON.stringify({approve: b.dataset.ok==='1', pin})}); }
-    catch(e) { const p = prompt('PIN владельца'); if (p) { localStorage.pin = p; } }
+    const r = await ownerPost(`/api/${M.id}/approvals/${b.dataset.a}`, {approve: b.dataset.ok==='1'});
+    if (r) $('#report').textContent = 'Approval gateway: ' + JSON.stringify(r);
     refresh();
   });
   $('#orders').innerHTML = s.orders.length ? `<table><tr><th>Заказ</th><th>Клиент</th><th>Состав</th><th>Сумма</th><th>Статус</th><th>Напом.</th><th></th></tr>` +
     s.orders.slice().reverse().map(o => `<tr><td class="mono">${o.order_id}</td><td>${esc(o.customer)}</td><td>${o.cart.map(i=>esc(i.title)+(i.qty>1?' ×'+i.qty:'')).join(', ')}</td><td>${o.amount}</td>
       <td class="st-${o.status}">${o.status}</td><td>${o.reminders_sent}</td>
-      <td>${o.url ? `<a href="${o.url}" target="_blank" rel="noopener">счёт</a>` : ''} ${(!s.live && o.status==='pending') ? `<button class="ghost" data-pay="${o.order_id}">оплатить (эмул.)</button>`:''}</td></tr>`).join('') + '</table>' : '<span class="mute">пока нет заказов — напишите в чат</span>';
-  $('#orders').querySelectorAll('[data-pay]').forEach(b => b.onclick = async () => { await api(`/api/${M.id}/demo/pay/${b.dataset.pay}`, {method:'POST'}); refresh(); });
+      <td>${o.url ? `<a href="${o.url}" target="_blank" rel="noopener">счёт</a>` : ''} ${o.status==='awaiting_payment' ? `<button class="sandbox" data-sim="${o.order_id}">sandbox: simulate payment.succeeded</button>`:''} ${o.status==='unknown' ? `<button class="ghost" data-res="${o.order_id}">разобрать</button>`:''}</td></tr>`).join('') + '</table>' : '<span class="mute">пока нет заказов — напишите в чат</span>';
+  $('#orders').querySelectorAll('[data-sim]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await ownerPost(`/api/${M.id}/sandbox/simulate-paid/${b.dataset.sim}`); if (r) $('#report').textContent = 'Sandbox: ' + JSON.stringify(r.order); refresh(); });
+  $('#orders').querySelectorAll('[data-res]').forEach(b => b.onclick = async () => { const inv = prompt('ID счёта из ЛК ЮKassa (пусто — повторить создание с тем же ключом)') ?? null; if (inv === null) return; const r = await ownerPost(`/api/${M.id}/orders/${b.dataset.res}/resolve`, {invoice_id: inv.trim()}); if (r) $('#report').textContent = JSON.stringify(r); refresh(); });
+  $('#storage').textContent = '· хранилище: ' + s.storage;
+  $('#events').innerHTML = (s.events||[]).map(e => `<div>${esc(e.received_at).slice(11,19)} <b>${esc(e.object_type)}.${esc(e.status)}</b> ${esc(e.order_id||'')} ${e.source==='sandbox' ? '<span class="tag">sandbox</span>' : '<span class="mute">'+esc(e.source)+'</span>'}</div>`).join('') || '<span class="mute">событий нет</span>';
+  $('#ledger').innerHTML = (s.ledger||[]).slice().reverse().map(l => `<div>${esc(l.ts).slice(11,19)} ${esc(l.type)} <b>${esc(l.amount)}</b> ${esc(l.order_id)} <span class="mute">${esc(l.mandate_id||'')}</span></div>`).join('') +
+    '<hr>' + (s.intents||[]).slice().reverse().map(i => `<div><span class="mute">${esc(i.key).slice(0,14)}…</span> ${esc(i.op)} → ${esc(i.state)} ${esc(i.order_id)}</div>`).join('');
   const me = $('#customer').value;
   s.outbox.forEach(m => { if (m.customer === me && !seenOutbox.has(m.id)) { seenOutbox.add(m.id); if (seenOutbox.size > 0 && window._booted) add('bot', '<span class="tools">агент написал сам</span><br>' + linkify(m.text)); } });
   window._booted = true;
@@ -161,7 +188,8 @@ async function refresh(){
   $('#audit').innerHTML = s.audit.map(a => `<div>${a.ts.slice(11,19)} <b>${esc(a.actor)}</b> ${esc(a.action)} <span class="mute">${esc(a.data).slice(0,140)}</span></div>`).join('');
 }
 async function loadMetrics(){
-  const m = await api('/api/metrics');
+  let m;
+  try { m = await api('/api/metrics'); } catch(e) { $('#metrics').textContent = 'метрики недоступны'; return; }
   if (!m.deterministic) { $('#metrics').textContent = 'метрики ещё не посчитаны'; return; }
   const d = m.deterministic, r = d.raw_mcp_agent, k = d.safepay_kit;
   const rows = [['Счетов на ' + d.scenarios + ' покупок', r.invoices, k.invoices], ['Дубли счетов (повторы, таймауты)', r.duplicate_invoices, k.duplicate_invoices],
@@ -175,10 +203,12 @@ async function loadMetrics(){
 }
 $('#merchant').onchange = e => setMerchant(e.target.value);
 $('#send').onclick = send; $('#text').onkeydown = e => { if (e.key === 'Enter') send(); };
-$('#tick').onclick = async () => { const r = await api(`/api/${M.id}/autopilot`, {method:'POST'}); $('#report').textContent = 'Автопилот: ' + JSON.stringify(r); refresh(); };
-$('#recon').onclick = async () => { const r = await api(`/api/${M.id}/reconcile`, {method:'POST'}); $('#report').textContent = 'Сверка: ' + JSON.stringify(r, null, 1); refresh(); };
-$('#m_issue').onclick = async () => { await api(`/api/${M.id}/mandates`, {method:'POST', body: JSON.stringify({budget: $('#m_budget').value, max_per_order: $('#m_max').value, hours: +$('#m_hours').value, pin: localStorage.pin||''})}); refresh(); };
-loadMerchants(); loadMetrics(); setInterval(refresh, 8000);
+async function act(path, label){ try { const r = await api(path, {method:'POST'}); $('#report').textContent = label + JSON.stringify(r, null, 1); } catch(e) { $('#report').textContent = label + e.message; } refresh(); }
+$('#tick').onclick = () => act(`/api/${M.id}/autopilot`, 'Автопилот: ');
+$('#recon').onclick = () => act(`/api/${M.id}/reconcile`, 'Сверка: ');
+$('#m_issue').onclick = async () => { await ownerPost(`/api/${M.id}/mandates`, {budget: $('#m_budget').value, max_per_order: $('#m_max').value, hours: +$('#m_hours').value}); refresh(); };
+loadMerchants().catch(e => { $('#mode').textContent = 'сервер недоступен: ' + e.message; });
+loadMetrics(); setInterval(refresh, 8000);
 </script>
 </body>
 </html>
