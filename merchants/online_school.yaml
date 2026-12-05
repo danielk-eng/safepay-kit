@@ -1,0 +1,41 @@
+# Client 2: an online school. Same code, different business rules.
+merchant:
+  id: code-school
+  name: Онлайн-школа «Код с нуля»
+  currency: RUB
+  owner_name: Игорь
+  tone: дружелюбно, на «ты», можно эмодзи умеренно
+
+catalog:
+  - sku: python-basic
+    title: Курс «Python с нуля» (6 недель)
+    price: "14900.00"
+    aliases: [питон, python, курс по питону]
+    max_qty: 1
+  - sku: sql-mini
+    title: Мини-курс SQL (2 недели)
+    price: "4900.00"
+    aliases: [sql, скл, базы данных]
+    max_qty: 1
+  - sku: mentor-hour
+    title: Час с ментором
+    price: "2000.00"
+    aliases: [ментор, консультация, разбор]
+    max_qty: 5
+
+payments:
+  invoice_ttl_hours: 72
+  max_order_amount: "40000.00"
+  daily_cap: "500000.00"
+
+reminders:
+  after_minutes: [120, 1440]
+  reissue_expired: true
+
+refunds:
+  window_days: 14
+  hard_limit: "40000.00"
+  rules: |
+    - Курс: полный возврат в течение 14 дней, если пройдено не больше 2 уроков; дальше — возврат не положен.
+    - Час с ментором: полный возврат при отмене за 24 часа.
+    - Технический сбой платформы, из-за которого не открылся курс: полный возврат всегда.
