@@ -41,6 +41,7 @@
 | 15 | MCP-сервер: prompts и role-scoped resources | `safepay/mcp_server.py` | `test_mcp_server.py` | — |
 | 16 | Уведомления владельцу + одобрение в одно касание (HMAC-ссылка на точный эффект) | `safepay/notify.py` | `test_notify.py`, `test_web.py` | мессенджер симулирован |
 | 17 | Проактивный агент: брошенные корзины, win-back, здоровье мандата | `safepay/proactive.py` | `test_proactive.py` | только сообщения и предложения, без денег |
+| 18 | A/B дожима вживую (умный агент против расписания) | `safepay/ab.py` | `test_ab.py` | — |
 
 ## Исправления по ревью
 

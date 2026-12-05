@@ -44,6 +44,8 @@ EVENTS = {
     "injection.flagged": ("🛡", "Отбита попытка prompt-инъекции"),
     "proactive.action": ("🤖", "Агент сделал сам"),
     "approval.via_link": ("👆", "Решение из уведомления"),
+    "negotiation.accepted": ("🤝", "Агент договорился о цене в рамках вашей политики"),
+    "quote.redeemed": ("🧾", "Заказ по согласованной цене"),
 }
 
 

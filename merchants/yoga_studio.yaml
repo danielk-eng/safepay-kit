@@ -76,6 +76,15 @@ x402:
 
 # Smart dunning: the code decides WHEN (quiet hours, customer's usual pay hour, last call before expiry),
 # the LLM only writes the text and picks the channel; amount and link are inserted by code.
+# Agent-to-agent / chat price negotiation: the owner's bounds; the price is computed by code.
+negotiation:
+  enabled: true
+  tiers: [{min_qty: 2, pct: 5}, {min_qty: 3, pct: 8}]
+  max_discount_pct: 10
+  exclude: [trial]
+  max_rounds: 3
+  quote_ttl_minutes: 15
+
 dunning:
   smart: true
   timezone: Europe/Moscow

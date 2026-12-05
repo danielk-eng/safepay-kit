@@ -99,10 +99,11 @@
       <div class="tabs" id="tabs">
         <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="neg">Торг агентов</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
+      <div class="pane" id="p-neg"><div id="neg" class="mute">…</div></div>
       <div class="pane" id="p-pro"><div id="pro" class="mute">…</div></div>
       <div class="pane" id="p-ph"><div id="phone" class="mute">…</div></div>
       <div class="pane" id="p-mcp"><div id="mcpcard" class="mute">…</div></div>
@@ -200,6 +201,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'mcp') loadMcp();
   if (b.dataset.t === 'ph') loadPhone();
   if (b.dataset.t === 'pro') loadPro();
+  if (b.dataset.t === 'neg') loadNeg();
 });
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
@@ -216,6 +218,15 @@ async function loadDunning(){
       <div class="mono" style="font-size:11px">${it.now.rules.map(r => `${esc(r.rule)}: <b>${RES[r.result] || esc(r.result)}</b> (${esc(r.detail)})`).join(' · ')}</div>
       ${it.history.length ? '<div class="mono" style="font-size:11px">было: ' + it.history.map(h => esc(h.at.slice(11,16) + ' ' + h.channel + ' ' + (h.tone||'') + ' — ' + (h.why||[]).join('; '))).join(' | ') + '</div>' : ''}
     </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
+}
+const NST = {counter:'встречная цена', accepted:'принято', rejected:'отказ'};
+async function loadNeg(){
+  const d = await api(`/api/${M.id}/negotiations`), p = d.policy;
+  $('#neg').innerHTML = `<p class="mute" style="margin-top:0">Агент покупателя (внешний по <span class="mono">/acp/v1/${M.id}/negotiations</span> или клиент в чате) называет цену — агент магазина отвечает по политике владельца, цену считает код. Договорились → ценовое предложение, подписанное Ed25519 ключом агента магазина: одноразовое, ${p.quote_ttl_minutes} мин, только этому покупателю и этой корзине; чекаут перепроверяет нижнюю границу по текущей политике.</p>
+    <div class="mono" style="font-size:12px">политика ${esc(d.policy_hash)}: ${p.enabled ? 'включено' : 'выключено'} · скидки по объёму ${p.tiers.map(t => 'от ' + t.min_qty + ' шт. — ' + t.pct + '%').join(', ') || 'нет'} · потолок ${p.max_discount_pct}% · без скидки: ${esc(p.exclude.join(', ') || '—')} · раундов до ${p.max_rounds}</div>
+    ${d.sessions.length ? d.sessions.map(s => `<div style="border-top:1px solid var(--line);padding:6px 0"><b class="mono">${esc(s.negotiation_id)}</b> ${esc(s.buyer)} · ${esc(s.items.map(i => i.sku + '×' + i.qty).join(', '))} → <b>${s.status === 'accepted' ? 'сделка, ' + esc(s.quote_id) : s.status === 'closed' ? 'без сделки' : 'идёт'}</b>
+      ${s.rounds.map(r => `<div style="font-size:12px">раунд ${r.round}: покупатель ${esc(r.offer ?? '—')} ₽ → ${NST[r.status] || esc(r.status)} ${esc(r.counter ?? '')} <span class="mute">(${esc(r.why.join('; '))})</span></div>`).join('')}</div>`).join('')
+      : '<p class="mute">Переговоров ещё не было. Скажите в чате «возьму 3 разовых занятия за 2300» или запустите <span class="mono">python examples/buyer_agent.py … yoga_studio single 3 2500</span>.</p>'}`;
 }
 const PRO = {cart_recovery:'Брошенная корзина', win_back:'Вернуть клиента', mandate_health:'Мандат на исходе'};
 async function loadPro(){

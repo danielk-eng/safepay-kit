@@ -970,3 +970,19 @@ def proactive(merchant: str):
             "never": ["не выставляет счёт без слова клиента", "не даёт скидок", "не двигает деньги",
                       "не выдаёт мандаты — только предлагает владельцу"],
             "next_pass": p.run(dry=True), "journal": journal[:30]}
+
+
+
+@app.post("/acp/v1/{merchant}/negotiations", tags=["agentic checkout"])
+async def acp_negotiate(merchant: str, req: Request):
+    """Agent-to-agent price negotiation within the owner's policy. Accepted -> signed quote; pass it as
+    "quote" to POST /checkout_sessions."""
+    from .acp import negotiate
+    return await _acp(req, merchant, lambda s, a, b: negotiate(s.c, a, b))
+
+
+@app.get("/api/{merchant}/negotiations")
+def negotiations(merchant: str):
+    from .negotiation import Negotiator
+    n = Negotiator(kit(merchant).c)
+    return {"policy": n.policy(), "policy_hash": n.policy_hash(), "sessions": n.sessions()}

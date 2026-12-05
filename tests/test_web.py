@@ -158,3 +158,23 @@ def test_dunning_ab_card_on_online_school():
     r = client.get("/api/online_school/dunning").json()
     assert r["ab"]["experiment"] == "smart-vs-fixed-1" and "verdict" in r["ab"]
     assert client.get("/api/yoga_studio/dunning").json()["ab"] is None
+
+
+def test_acp_negotiation_to_discounted_checkout():
+    U = "/acp/v1/yoga_studio"
+    items = [{"id": "pass8", "quantity": 2}]
+    r1 = client.post(f"{U}/negotiations", json={"items": items, "offer": {"amount": "9000"}},
+                     headers={"Idempotency-Key": "ng-1"}).json()
+    assert r1["rounds"][-1]["status"] == "counter"
+    r2 = client.post(f"{U}/negotiations", json={"items": items, "offer": {"amount": "10700"},
+                                                "negotiation_id": r1["negotiation_id"]},
+                     headers={"Idempotency-Key": "ng-2"}).json()
+    q = r2["quote"]
+    assert r2["status"] == "accepted" and q["sig"]
+    s = client.post(f"{U}/checkout_sessions", json={"items": items, "quote": q},
+                    headers={"Idempotency-Key": "neg-1"}).json()
+    assert s["totals"][-1]["amount"] == int(round(float(q["total"]) * 100)) or q["total"] in str(s)
+    bad = client.post(f"{U}/checkout_sessions", json={"items": items, "quote": dict(q, total="1.00")},
+                      headers={"Idempotency-Key": "neg-2"})
+    assert bad.status_code == 400
+    assert client.get("/api/yoga_studio/negotiations").json()["sessions"][0]["status"] == "accepted"

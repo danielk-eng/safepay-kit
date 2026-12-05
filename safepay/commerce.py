@@ -128,12 +128,29 @@ class Commerce:
         return cart, total
 
     def create_checkout(self, customer: str, items: list[dict], idempotency_key: str | None = None,
-                        mandate_id: str | None = None) -> Result:
-        cart, total = self._build_cart(items)
+                        mandate_id: str | None = None, quote: dict | None = None,
+                        quote_buyer: str | None = None) -> Result:
+        """quote: a signed price quote from safepay.negotiation (agent-to-agent deal). Without it the
+        price is always the catalog price."""
         key = idempotency_key or f"{customer}:{uuid.uuid4().hex}"
+        if quote is not None:
+            used = self.store.kv_get(f"quote:used:{quote.get('quote_id', '')}") if isinstance(quote, dict) else None
+            if used:
+                prev = self.store.get_order(used)
+                if prev and prev["intent_key"] == key:      # idempotent replay of the same checkout
+                    return Result(True, prev["status"], "заказ уже существует",
+                                  {"order": self._public(prev), "replayed": True})
+            from .negotiation import Negotiator
+            cart, total = Negotiator(self).verify_quote(quote, quote_buyer or customer, items)
+        else:
+            cart, total = self._build_cart(items)
         order, created = self.store.create_order(
             intent_key=key, customer=customer, cart=cart, cart_hash=cart_hash(cart),
             amount=_money(total), currency=self.cfg.currency, mandate_id=mandate_id)
+        if created and quote is not None:
+            self.store.kv_put(f"quote:used:{quote['quote_id']}", order["order_id"])
+            self.store.audit("agent", "quote.redeemed", {"order_id": order["order_id"], "quote_id": quote["quote_id"],
+                                                         "amount": order["amount"], "list_total": quote["list_total"]})
         if created:
             self.store.audit("agent", "checkout.created", {"order_id": order["order_id"], "amount": order["amount"],
                                                            "cart": cart, "customer": customer})

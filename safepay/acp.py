@@ -120,10 +120,12 @@ class AcpService:
     def session(self, o: dict, messages: list[dict] | None = None) -> dict:
         cur = o["currency"]
         lines = [{"id": f"li_{i}", "item": {"id": c["sku"], "quantity": c["qty"]}, "title": c.get("title"),
-                  "base_amount": minor(c["price"]) * c["qty"], "discount": 0,
+                  "base_amount": minor(c.get("list_price") or c["price"]) * c["qty"],
+                  "discount": (minor(c.get("list_price") or c["price"]) - minor(c["price"])) * c["qty"],
                   "subtotal": minor(c["price"]) * c["qty"], "tax": 0, "total": minor(c["price"]) * c["qty"]}
                  for i, c in enumerate(o["cart"])]
         total = minor(o["amount"])
+        base_total = sum(x["base_amount"] for x in lines)
         extra = o.get("extra") or {}
         st = STATUS.get(o["status"], o["status"])
         s = {
@@ -131,8 +133,10 @@ class AcpService:
             "status": st,
             "currency": cur.lower(),
             "line_items": lines,
-            "totals": [{"type": "items_base_amount", "display_text": "Товары", "amount": total},
-                       {"type": "total", "display_text": "Итого", "amount": total}],
+            "totals": [{"type": "items_base_amount", "display_text": "Товары", "amount": base_total}]
+            + ([{"type": "discount", "display_text": "Скидка по договорённости агентов", "amount": base_total - total}]
+               if base_total != total else [])
+            + [{"type": "total", "display_text": "Итого", "amount": total}],
             "buyer": {"email": extra.get("email")} if extra.get("email") else None,
             "payment_provider": {"provider": "yookassa",
                                  "supported_payment_methods": ["invoice", "card"],
@@ -161,7 +165,8 @@ class AcpService:
         try:
             r = self.c.create_checkout(f"acp:{agent}:{buyer}"[:64], items,
                                        idempotency_key=f"acp:{agent}:{idem_key}"[:120],
-                                       mandate_id=body.get("mandate_id") or self.mandate_id)
+                                       mandate_id=body.get("mandate_id") or self.mandate_id,
+                                       quote=body.get("quote"), quote_buyer=agent)
         except CheckoutError as e:
             raise AcpError(400, "invalid_items", str(e))
         o = self.c.store.get_order(r.data["order"]["order_id"])
@@ -237,3 +242,18 @@ def idempotent(store, merchant: str, agent: str, key: str | None, body: bytes, f
 
 
 __all__ = ["AcpService", "AcpError", "authenticate", "idempotent", "body_digest", "minor", "API_VERSION"]
+
+
+def negotiate(commerce, agent: str, body: dict) -> dict:
+    """POST /acp/v1/{merchant}/negotiations: {"items": [...], "offer": {"amount": "10000.00"},
+    "negotiation_id": "NG-..."} -> accepted (with a signed quote) | counter | closed."""
+    from .negotiation import Negotiator
+    items = AcpService._items(body.get("items"))
+    offer = (body.get("offer") or {}).get("amount") if isinstance(body.get("offer"), dict) else body.get("offer")
+    try:
+        r = Negotiator(commerce).negotiate(agent, items, offer, body.get("negotiation_id"))
+    except CheckoutError as e:
+        raise AcpError(400, "invalid_request", str(e))
+    commerce.store.audit("acp", "negotiation.round", {"agent": agent, "negotiation_id": r.get("negotiation_id"),
+                                                       "status": r.get("status")})
+    return r

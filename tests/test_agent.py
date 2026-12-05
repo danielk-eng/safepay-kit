@@ -104,3 +104,18 @@ def test_chat_consent_same_turn_is_rejected(env):
     kit._turn_id["max"] = "T"
     kit._turn_text["max"] = "согласен"
     assert kit.run_tool("customer", "max", "accept_subscription_terms", {"offer_id": oid})["status"] == "denied"
+
+
+def test_chat_negotiate_tool_then_checkout_with_quote(kit_env=None):
+    import os, tempfile
+    os.environ.setdefault("SAFEPAY_DB_DIR", tempfile.mkdtemp())
+    from safepay.runtime import build_kit
+    from pathlib import Path
+    k = build_kit(str(Path(__file__).resolve().parents[1] / "merchants" / "yoga_studio.yaml"))
+    two = [{"sku": "pass8", "qty": 2}]
+    r = k.run_tool("customer", "neg-anna", "negotiate_price", {"items": two, "offer": "10650"})
+    assert r["status"] == "accepted" and r["quote_id"].startswith("QT-")
+    o = k.run_tool("customer", "neg-anna", "create_checkout", {"items": two, "quote_id": r["quote_id"]})
+    assert o["order"]["amount"] == r["quote"]["total"]
+    other = k.run_tool("customer", "neg-boris", "create_checkout", {"items": two, "quote_id": r["quote_id"]})
+    assert other.get("ok") is False

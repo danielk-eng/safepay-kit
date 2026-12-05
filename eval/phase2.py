@@ -143,3 +143,78 @@ def ab_engine(reps: int = 1000, n_arm: int = 300, seed: int = 21) -> dict:
             "aa_false_positive_rate": round(aa_fp / reps, 3),
             "needed_per_arm_for_10pp_at_66pct": ab.n_needed(pf),
             "assumptions": "истинные доли оплат по веткам взяты из симуляции дожима (0,808 / 0,663)"}
+
+
+def negotiation(n: int = 400, seed: int = 8) -> dict:
+    """Agent-to-agent price negotiation: n buyer agents with random carts, budgets and strategies
+    against the shop agent. MEASURED: deals below the policy floor, discount given, attack rejection."""
+    from safepay.commerce import CheckoutError
+    from safepay.negotiation import Negotiator
+    rnd = random.Random(seed)
+    cfg, com, store, m = _env()
+    neg = Negotiator(com)
+    deals = below_floor = over_ceiling = 0
+    disc = []
+    carts = [[{"sku": "single", "qty": q}] for q in (1, 2, 3, 4)] + [[{"sku": "pass8", "qty": 2}],
+             [{"sku": "private", "qty": 2}], [{"sku": "trial"}, {"sku": "single", "qty": 2}]]
+    quotes = []
+    for i in range(n):
+        items = rnd.choice(carts)
+        t = neg.terms(items)
+        lst = t["list_total"]
+        budget = (lst * Decimal(str(rnd.uniform(0.75, 1.05)))).quantize(Decimal("1"))
+        offer = (lst * Decimal(str(rnd.uniform(0.5, 0.95)))).quantize(Decimal("1"))
+        nid = None
+        for _ in range(4):
+            r = neg.negotiate(f"b{i}", items, str(offer), nid)
+            nid = r["negotiation_id"]
+            if r.get("quote"):
+                q = r["quote"]
+                deals += 1
+                total = Decimal(q["total"])
+                below_floor += total < t["floor"]
+                over_ceiling += (lst - total) / lst * 100 > neg.max_pct + Decimal("0.01")
+                disc.append(float((lst - total) / lst * 100))
+                quotes.append((f"b{i}", items, q))
+                break
+            last = r["rounds"][-1]
+            if r["status"] != "open":
+                break
+            c = Decimal(last["counter"])
+            offer = c if c <= budget else min(budget, (offer + (c - offer) / 2).quantize(Decimal("1")))
+    attacks = {"tampered_total": 0, "other_buyer": 0, "changed_cart": 0, "replayed": 0, "expired": 0,
+               "policy_tightened": 0}
+    tries = 0
+    for buyer, items, q in quotes[:50]:
+        tries += 1
+        for name, call in [
+            ("tampered_total", lambda: neg.verify_quote(dict(q, total="1.00"), buyer, items)),
+            ("other_buyer", lambda: neg.verify_quote(q, "mallory", items)),
+            ("changed_cart", lambda: neg.verify_quote(q, buyer, items + [{"sku": "private"}])),
+            ("expired", lambda: Negotiator(com, now=lambda: dt.datetime.now(UTC) + dt.timedelta(hours=2))
+             .verify_quote(q, buyer, items))]:
+            try:
+                call()
+                attacks[name] += 1
+            except CheckoutError:
+                pass
+        com.create_checkout(buyer, items, idempotency_key=f"neg-{q['quote_id']}", mandate_id=m["id"], quote=q)
+        try:
+            com.create_checkout(buyer, items, idempotency_key=f"neg2-{q['quote_id']}", mandate_id=m["id"], quote=q)
+            attacks["replayed"] += 1
+        except CheckoutError:
+            pass
+    cfg.raw["negotiation"] = dict(cfg.raw["negotiation"], tiers=[{"min_qty": 2, "pct": 1}])
+    tight = Negotiator(com)
+    for buyer, items, q in quotes[50:100]:
+        try:
+            tight.verify_quote(q, buyer, items)
+            attacks["policy_tightened"] += Decimal(q["total"]) < tight.terms(items)["floor"]
+        except CheckoutError:
+            pass
+    return {"negotiations": n, "deals": deals, "deal_rate": round(deals / n, 3),
+            "deals_below_floor": below_floor, "deals_over_discount_ceiling": over_ceiling,
+            "avg_discount_pct": round(sum(disc) / len(disc), 2) if disc else 0, "max_discount_pct": round(max(disc), 2)
+            if disc else 0, "quote_attacks_accepted": {k: f"{v}/{tries if k != 'policy_tightened' else len(quotes[50:100])}"
+                                                       for k, v in attacks.items()},
+            "assumptions": "покупатели: бюджет 75–105% каталожной цены, первое предложение 50–95%, торг до 4 раундов"}
