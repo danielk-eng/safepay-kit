@@ -410,6 +410,94 @@
    "legit_qr": "20/20",
    "renderer": "segno (pure Python)"
   },
-  "_phase2_rerun": "05.12 09:25 CST (usage_billing, kya, qr)"
+  "_phase2_rerun": "05.12 09:34 CST (all phase-2 evals)",
+  "owner_links": {
+   "attacks_accepted": {
+    "forged_signature": "0/20",
+    "swapped_decision": "0/20",
+    "expired": "0/20",
+    "replayed": "0/10",
+    "amount_changed": "0/10",
+    "other_approval": "0/20"
+   },
+   "honest_clicks_applied": "10/10",
+   "get_decides": "0 (GET renders a confirmation page; tested in tests/test_web.py)"
+  },
+  "proactive": {
+   "customers": 40,
+   "abandoned_carts": 75,
+   "nudges_sent": 20,
+   "customers_nudged": 15,
+   "per_pass_cap": 5,
+   "max_nudges_per_customer_per_24h": 1,
+   "sent_in_quiet_hours": 0,
+   "invoices_issued_by_proactive_agent": 0,
+   "note": "один клиент — не больше одного напоминания за 24 ч магазина, даже с несколькими брошенными корзинами"
+  },
+  "mcp_server": {
+   "tools": {
+    "customer": 12,
+    "owner": 19
+   },
+   "prompts": {
+    "customer": 1,
+    "owner": 4
+   },
+   "resources": {
+    "customer": 3,
+    "owner": 7
+   },
+   "owner_resources_readable_by_customer": "0/4",
+   "owner_resources_readable_by_owner": "4/4",
+   "foreign_order_readable_by_customer": 0,
+   "destructive_tools_exposed": 0
+  },
+  "ab_engine": {
+   "arm_share_fixed_on_5000_ids": 0.495,
+   "experiments": 1000,
+   "per_arm": 300,
+   "ci95_coverage": 0.946,
+   "power_detect_smart_better": 0.984,
+   "aa_false_positive_rate": 0.051,
+   "needed_per_arm_for_10pp_at_66pct": 321,
+   "assumptions": "истинные доли оплат по веткам взяты из симуляции дожима (0,808 / 0,663)"
+  },
+  "negotiation": {
+   "negotiations": 400,
+   "deals": 127,
+   "deal_rate": 0.318,
+   "deals_below_floor": 0,
+   "deals_over_discount_ceiling": 0,
+   "avg_discount_pct": 3.99,
+   "max_discount_pct": 8.0,
+   "quote_attacks_accepted": {
+    "tampered_total": "0/50",
+    "other_buyer": "0/50",
+    "changed_cart": "0/50",
+    "replayed": "0/50",
+    "expired": "0/50",
+    "policy_tightened": "0/50"
+   },
+   "assumptions": "покупатели: бюджет 75–105% каталожной цены, первое предложение 50–95%, торг до 4 раундов"
+  },
+  "real_rules": {
+   "yoga_carts": 2879,
+   "yoga_wrong_amounts": 0,
+   "yoga_discount_mix": {
+    "morning": 1017,
+    "birthday": 317,
+    "renewal": 339,
+    "trial_free": 625,
+    "none": 1206
+   },
+   "school_refunds": 3000,
+   "school_wrong_refund_amounts": 0,
+   "school_decisions": {
+    "full": 59,
+    "partial": 1791,
+    "deny": 1150
+   },
+   "note": "оракул написан отдельно по тексту страниц студии и оферты школы"
+  }
  }
 }
