@@ -31,6 +31,7 @@ class TickReport:
     reissued: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     proactive: list[dict] = field(default_factory=list)
+    usage: list[dict] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return self.__dict__.copy()
@@ -83,7 +84,13 @@ class Autopilot:
                              for a in pro.run()["actions"]]
         except Exception as e:  # proactive must never break dunning
             rep.errors.append(f"proactive: {e}")
-        if rep.paid or rep.reminded or rep.expired or rep.proactive:
+        try:
+            if self.c.cfg.section("usage").get("meters"):
+                from .metering import Metering
+                rep.usage = Metering(self.c, now=self.now).tick(mid)
+        except Exception as e:  # usage billing must never break dunning
+            rep.errors.append(f"usage: {e}")
+        if rep.paid or rep.reminded or rep.expired or rep.proactive or rep.usage:
             self.store.audit("autopilot", "tick", rep.as_dict())
         return rep
 

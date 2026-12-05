@@ -88,13 +88,20 @@ class Commerce:
     # --- feed -----------------------------------------------------------
     def product_feed(self) -> list[dict]:
         """Machine-readable catalog (ACP-like product feed)."""
+        hidden = self._usage_skus()
         return [{"sku": i.sku, "title": i.title, "price": {"value": _money(i.price), "currency": self.cfg.currency},
-                 "max_qty": i.max_qty, "aliases": list(i.aliases)} for i in self.cfg.catalog]
+                 "max_qty": i.max_qty, "aliases": list(i.aliases)} for i in self.cfg.catalog if i.sku not in hidden]
+
+    def _usage_skus(self) -> set[str]:
+        """Metered SKUs are billed at period close only, never sold in the chat."""
+        return {m.get("sku") for m in (self.cfg.section("usage").get("meters") or [])}
 
     def search_catalog(self, query: str = "", max_price: str | None = None) -> list[dict]:
         q = (query or "").lower().strip()
-        out = []
+        out, hidden = [], self._usage_skus()
         for i in self.cfg.catalog:
+            if i.sku in hidden:
+                continue
             hay = " ".join([i.sku, i.title, *i.aliases]).lower()
             if q and not any(w in hay for w in q.split()):
                 continue
@@ -104,7 +111,8 @@ class Commerce:
         return out or ([] if q else self.search_catalog())
 
     # --- cart -----------------------------------------------------------
-    def _build_cart(self, items: list[dict], customer: str | None = None) -> tuple[list[dict], Decimal]:
+    def _build_cart(self, items: list[dict], customer: str | None = None,
+                    usage: bool = False) -> tuple[list[dict], Decimal]:
         if not items:
             raise CheckoutError("корзина пуста")
         from . import pricing
@@ -120,7 +128,7 @@ class Commerce:
         cart = []
         for (sku, opts), qty in merged.items():
             item = self.cfg.item(sku)
-            if item is None:
+            if item is None or (sku in self._usage_skus() and not usage):
                 raise CheckoutError(f"товара {sku!r} нет в каталоге")
             if qty > item.max_qty:
                 raise CheckoutError(f"{item.title}: не больше {item.max_qty} шт.")
@@ -149,7 +157,7 @@ class Commerce:
 
     def create_checkout(self, customer: str, items: list[dict], idempotency_key: str | None = None,
                         mandate_id: str | None = None, quote: dict | None = None,
-                        quote_buyer: str | None = None) -> Result:
+                        quote_buyer: str | None = None, usage: bool = False) -> Result:
         """quote: a signed price quote from safepay.negotiation (agent-to-agent deal). Without it the
         price is always the catalog price."""
         key = idempotency_key or f"{customer}:{uuid.uuid4().hex}"
@@ -163,7 +171,7 @@ class Commerce:
             from .negotiation import Negotiator
             cart, total = Negotiator(self).verify_quote(quote, quote_buyer or customer, items)
         else:
-            cart, total = self._build_cart(items, customer)
+            cart, total = self._build_cart(items, customer, usage=usage)
         order, created = self.store.create_order(
             intent_key=key, customer=customer, cart=cart, cart_hash=cart_hash(cart),
             amount=_money(total), currency=self.cfg.currency, mandate_id=mandate_id)

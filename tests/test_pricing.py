@@ -29,7 +29,7 @@ def total(lines):
 
 
 def test_published_prices():
-    assert [(i.sku, str(i.price)) for i in CFG.catalog] == [
+    assert [(i.sku, str(i.price)) for i in CFG.catalog if i.sku != "corp-visit"] == [
         ("trial", "800.00"), ("pass3", "4300.00"), ("pass5", "6500.00"), ("pass10", "11500.00"),
         ("pass20", "20100.00"), ("pass30", "27900.00")]
 

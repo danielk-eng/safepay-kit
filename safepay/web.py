@@ -1090,3 +1090,39 @@ def negotiations(merchant: str):
     from .negotiation import Negotiator
     n = Negotiator(kit(merchant).c)
     return {"policy": n.policy(), "policy_hash": n.policy_hash(), "sessions": n.sessions()}
+
+
+@app.get("/api/{merchant}/usage")
+def usage(merchant: str):
+    """Usage billing: meters, open periods (used / billable / amount) and closed periods with their invoice."""
+    from .metering import Metering
+    return Metering(kit(merchant).c).overview()
+
+
+@app.post("/api/{merchant}/usage")
+async def usage_record(merchant: str, req: Request):
+    """A usage event from the business's own system (check-in, LMS), idempotent by event_id. Owner only."""
+    from .commerce import CheckoutError
+    from .metering import Metering
+    body = await req.json()
+    _owner(req, body)
+    try:
+        return Metering(kit(merchant).c).record(str(body.get("customer", "")), str(body.get("meter", "")),
+                                                int(body.get("units", 1)), str(body.get("event_id", "")),
+                                                str(body.get("note", "")))
+    except (CheckoutError, ValueError) as e:
+        raise HTTPException(400, str(e))
+
+
+@app.post("/api/{merchant}/usage/{customer}/close")
+async def usage_close(merchant: str, customer: str, req: Request):
+    """Close the current period: billable units -> one invoice via MCP create_invoice (or owner approval)."""
+    from .commerce import CheckoutError
+    from .metering import Metering
+    body = await req.json() if (await req.body()) else {}
+    _owner(req, body)
+    k = kit(merchant)
+    try:
+        return Metering(k.c).close(customer, str(body.get("meter", "")), k.mandate_id, actor="owner").as_dict()
+    except CheckoutError as e:
+        raise HTTPException(400, str(e))

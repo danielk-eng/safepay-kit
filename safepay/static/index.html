@@ -105,11 +105,12 @@
       <div class="tabs" id="tabs">
         <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="neg">Торг агентов</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="neg">Торг агентов</button><button data-t="use">Счёт по факту</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
       <div class="pane" id="p-neg"><div id="neg" class="mute">…</div></div>
+      <div class="pane" id="p-use"><div id="use" class="mute">…</div></div>
       <div class="pane" id="p-pro"><div id="pro" class="mute">…</div></div>
       <div class="pane" id="p-ph"><div id="phone" class="mute">…</div></div>
       <div class="pane" id="p-mcp"><div id="mcpcard" class="mute">…</div></div>
@@ -209,6 +210,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'ph') loadPhone();
   if (b.dataset.t === 'pro') loadPro();
   if (b.dataset.t === 'neg') loadNeg();
+  if (b.dataset.t === 'use') loadUse();
 });
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
@@ -227,6 +229,21 @@ async function loadDunning(){
     </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
 }
 const NST = {counter:'встречная цена', accepted:'принято', rejected:'отказ'};
+async function loadUse(){
+  const d = await api(`/api/${M.id}/usage`);
+  if (!d.meters.length) { $('#use').innerHTML = '<p class="mute">У этого бизнеса нет метров (usage: в YAML). Откройте йога-студию.</p>'; return; }
+  const m = d.meters[0];
+  const row = u => `<tr><td>${esc(u.customer)}</td><td>${u.used}${u.cap_units ? ' / ' + u.cap_units : ''} ${esc(u.unit)}</td><td>${u.billable} × ${u.unit_price} ₽</td><td><b>${u.amount} ₽</b></td><td class="mute">до ${esc(u.period_end.slice(0,10))}</td>${u.status ? `<td><span class="mono">${esc(u.order_id||'—')}</span> ${esc(u.status)}</td>` : `<td><button class="ghost" data-close="${esc(u.customer)}">Закрыть период → счёт</button></td>`}</tr>`;
+  $('#use').innerHTML = `<p class="mute" style="margin-top:0">Компания платит по факту: система записи студии шлёт события посещений (идемпотентно по event_id), в конце периода агент собирает ОДИН счёт через MCP <span class="mono">create_invoice</span> под мандатом. Цена за единицу — из каталога (${m.unit_price} ₽), сверх лимита ${m.cap_units} ${esc(m.unit)} событие не принимается и владелец получает уведомление. Счёт больше лимита мандата — к владельцу на одобрение.</p>
+  <div class="row"><input id="u_cust" value="corp-nevsky" style="width:130px" title="клиент"><input id="u_n" value="23" style="width:60px" title="посещений"><button id="u_add">Записать посещения</button><button class="ghost" id="u_dup">Повторить последнее событие</button></div>
+  <table>${d.open.map(row).join('')}</table>
+  <h3 style="font-size:13px">Закрытые периоды · выставлено ${d.billed_total} ₽</h3><table>${d.closed.length ? d.closed.map(row).join('') : '<tr><td class="mute">пока нет</td></tr>'}</table><pre id="u_out" class="mono"></pre>`;
+  $('#u_add').onclick = async () => { const c = $('#u_cust').value.trim(), n = +$('#u_n').value, base = Date.now();
+    let r; for (let i = 0; i < n; i++) { r = await ownerPost(`/api/${M.id}/usage`, {customer: c, meter: m.id, units: 1, event_id: `chk-${c}-${base}-${i}`}); if (r && r.status === 'cap_reached') break; }
+    localStorage.lastUse = `chk-${c}-${base}-${n-1}`; await loadUse(); $('#u_out').textContent = JSON.stringify(r, null, 1); };
+  $('#u_dup').onclick = async () => { const r = await ownerPost(`/api/${M.id}/usage`, {customer: $('#u_cust').value.trim(), meter: m.id, units: 1, event_id: localStorage.lastUse || 'x'}); await loadUse(); $('#u_out').textContent = r.status + ': ' + (r.message||'') + ' — учтено ' + r.used; };
+  document.querySelectorAll('[data-close]').forEach(b => b.onclick = async () => { const r = await ownerPost(`/api/${M.id}/usage/${encodeURIComponent(b.dataset.close)}/close`, {meter: m.id}); await loadUse(); $('#u_out').textContent = r.status + ': ' + r.message + (r.url ? ' · ' + r.url : ''); });
+}
 async function loadNeg(){
   const d = await api(`/api/${M.id}/negotiations`), p = d.policy;
   $('#neg').innerHTML = `<p class="mute" style="margin-top:0">Агент покупателя (внешний по <span class="mono">/acp/v1/${M.id}/negotiations</span> или клиент в чате) называет цену — агент магазина отвечает по политике владельца, цену считает код. Договорились → ценовое предложение, подписанное Ed25519 ключом агента магазина: одноразовое, ${p.quote_ttl_minutes} мин, только этому покупателю и этой корзине; чекаут перепроверяет нижнюю границу по текущей политике.</p>

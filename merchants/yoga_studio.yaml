@@ -41,6 +41,12 @@ catalog:
     price: "27900.00"
     aliases: [30 занятий, абонемент на 30]
     max_qty: 1
+  # Billed by the meter only (usage: below), never sold in the chat. Not on the studio's page:
+  # an example owner policy for our usage billing, priced at the 10-pass rate (11500 / 10 = 1150 ₽ a visit).
+  - sku: corp-visit
+    title: Посещение сотрудника по корпоративному договору
+    price: "1150.00"
+    max_qty: 60
 
 # Published promotions (same page). Computed by code (safepay/pricing.py); the facts behind them
 # (birthday, active pass, first visit) come from the studio's records, never from the chat.
@@ -84,11 +90,19 @@ refunds:
     - Скидка по акции не возвращается сверх оплаченного: считаем от фактически оплаченной суммы.
     - Если студия отменила занятие сама — занятие возвращается на абонемент или деньгами.
 
+# Usage billing (safepay/metering.py): a company pays after the fact for its employees' visits.
+# The studio's check-in records events (idempotent by event_id); the period closes into ONE invoice
+# through MCP create_invoice under the agent mandate; beyond cap_units an event is refused and the owner is told.
+usage:
+  meters:
+    - {id: corp-visits, sku: corp-visit, title: "Корпоративные посещения", unit: посещ., free_units: 0,
+       cap_units: 40, period_days: 30}
+
 agent_mandate:
   budget: "150000.00"
   max_per_order: "30000.00"
   hours: 168
-  allowed_skus: [trial, pass3, pass5, pass10, pass20, pass30]
+  allowed_skus: [trial, pass3, pass5, pass10, pass20, pass30, corp-visit]
   purpose: Продажа пробных занятий и абонементов в мессенджере
 
 # x402 adapter: external agents sign requests with Ed25519 (see safepay/x402.py).

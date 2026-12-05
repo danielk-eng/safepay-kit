@@ -313,3 +313,63 @@ def real_rules(n: int = 3000, seed: int = 31) -> dict:
             "school_refunds": n, "school_wrong_refund_amounts": r_wrong,
             "school_decisions": {"full": full, "partial": partial, "deny": deny},
             "note": "оракул написан отдельно по тексту страниц студии и оферты школы"}
+
+
+def usage_billing(clients: int = 200, seed: int = 41) -> dict:
+    """Usage billing on the yoga studio's corporate meter. Random check-in streams with retried (duplicate)
+    events and bursts over the cap; every period is closed TWICE (a retry). Oracle: billed units =
+    min(unique events, cap); exactly one create_invoice per client within the mandate, none above it."""
+    import pathlib
+    from decimal import Decimal
+    from safepay.commerce import Commerce
+    from safepay.config import load_config
+    from safepay.fake_mcp import FakeYooKassaMCP
+    from safepay.mandates import MandateSigner, new_open_mandate
+    from safepay.metering import Metering
+    from safepay.store import Store
+    rnd = random.Random(seed)
+    import dataclasses
+    cfg = load_config(pathlib.Path(__file__).resolve().parents[1] / "merchants" / "yoga_studio.yaml")
+    # 200 periods close on different days in reality; one run here, so the shop daily cap is lifted
+    cfg = dataclasses.replace(cfg, daily_cap=Decimal("1000000000"))
+    mcp, store, signer = FakeYooKassaMCP(), Store(), MandateSigner("eval")
+    com = Commerce(cfg, mcp, store, signer)
+    com.risk.enabled = False            # measure the meter, not the fraud engine
+    md = new_open_mandate(signer, cfg.merchant_id, budget=Decimal("100000000"), max_per_order=Decimal("30000"),
+                          allowed_skus=cfg.agent_mandate["allowed_skus"], max_invoices=1000)
+    store.save_mandate(md)
+    me = Metering(com)
+    meter = me.meters()["corp-visits"]
+    price, cap = Decimal(meter["unit_price"]), meter["cap_units"]
+    dup_events = refused = wrong = double = invoices = to_owner = to_owner_expected = 0
+    billed = dup_value = Decimal(0)
+    for c in range(clients):
+        cust = f"corp-{c}"
+        uniq = rnd.randint(1, 48)
+        ids = [f"{cust}-{i}" for i in range(uniq)]
+        stream = ids + [rnd.choice(ids) for _ in range(rnd.randint(0, uniq // 4))]   # retries of the check-in hook
+        rnd.shuffle(stream)
+        for eid in stream:
+            r = me.record(cust, "corp-visits", 1, eid)
+            dup_events += r["status"] == "duplicate"
+            refused += r["status"] == "cap_reached"
+        dup_value += price * (len(stream) - uniq)
+        exp_units = min(uniq, cap)
+        before = [t for t, _ in mcp.calls].count("create_invoice")
+        r1 = me.close(cust, "corp-visits", md["id"])
+        me.close(cust, "corp-visits", md["id"])                                     # retried close
+        made = [t for t, _ in mcp.calls].count("create_invoice") - before
+        amount = Decimal(r1.data["usage"]["amount"])
+        wrong += amount != price * exp_units
+        if price * exp_units > Decimal("30000"):
+            to_owner_expected += 1
+            to_owner += r1.status == "pending_approval"
+            double += made != 0
+        else:
+            invoices += made == 1
+            double += made > 1
+            billed += amount if made == 1 else 0
+    return {"clients": clients, "duplicate_events_ignored": dup_events, "duplicate_rub_not_charged": str(dup_value),
+            "events_refused_over_cap": refused, "wrong_amounts": wrong, "double_invoices": double,
+            "invoices_via_mcp": invoices, "within_mandate": clients - to_owner_expected, "over_mandate_to_owner": to_owner, "billed_rub": str(billed),
+            "unit_price": str(price), "cap_units": cap}
