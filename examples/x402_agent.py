@@ -6,13 +6,16 @@ Uses the PUBLIC demo key (seed "safepay-demo-agent", allowlisted as demo-agent i
 """
 import hashlib
 import json
+import pathlib
 import sys
 from urllib.parse import urlparse
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from safepay.x402 import sign_request
+from safepay.x402 import sign_request  # noqa: E402
 
 base, merchant, sku = (sys.argv[1:4] + ["http://127.0.0.1:8000", "yoga_studio", "trial"][len(sys.argv[1:4]):])
 key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(b"safepay-demo-agent").digest())
