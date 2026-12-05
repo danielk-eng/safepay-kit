@@ -49,6 +49,7 @@ class Autopilot:
         # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
         self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
         self.last_tick: dt.datetime | None = None
+        self.last_report: TickReport | None = None
         self._polled: dict[str, float] = {}     # order_id -> monotonic time of the last invoice poll
         self.mandate_provider = None   # set by the Kit: returns the standing mandate the agent works under
 
@@ -108,6 +109,7 @@ class Autopilot:
         except Exception as e:  # usage billing must never break dunning
             rep.errors.append(f"usage: {e}")
         rep.ms["usage"] = int((time.monotonic() - t2) * 1000)
+        self.last_report = rep
         if rep.paid or rep.reminded or rep.expired or rep.proactive or rep.usage:
             self.store.audit("autopilot", "tick", rep.as_dict())
         return rep

@@ -374,6 +374,7 @@ def _maybe_tick(k) -> None:
             k.briefing.maybe_send()
         except Exception:  # never break the console because of a transient MCP error
             pass
+        k.last_tick_ms = k.autopilot.last_report.ms if getattr(k.autopilot, "last_report", None) else {}
 
 
 @app.get("/api/{merchant}/state")
@@ -389,7 +390,8 @@ def state(merchant: str):
             b = {}
         mandates.append({**{x: m.get(x) for x in ("id", "budget", "max_per_order", "exp", "allowed_skus",
                                                     "purpose", "issued_by")}, "revoked": m["_revoked"], "ledger": b})
-    return {"orders": [k.c._public(o) | {"reminders_sent": o["reminders_sent"], "created_at": o["created_at"]}
+    return {"tick_ms": getattr(k, "last_tick_ms", {}),
+            "orders": [k.c._public(o) | {"reminders_sent": o["reminders_sent"], "created_at": o["created_at"]}
                        for o in s.orders()][-50:],
             "approvals": s.approvals()[-30:], "outbox": s.outbox()[-30:], "mandates": mandates,
             "cart_mandates": [{x: m.get(x) for x in ("id", "intent_mandate_id", "order_id", "amount", "cart_hash",
