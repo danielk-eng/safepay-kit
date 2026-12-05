@@ -30,6 +30,8 @@ def compute(cfg, order: dict, facts: dict | None, now: dt.datetime | None = None
         return {"decision": "need_facts", "amount": None, "days": days,
                 "why": "нет данных из LMS о пройденных уроках — расчёт невозможен, решает владелец"}
     p = Decimal(str(facts["progress_pct"]))
+    if p == p.to_integral_value():
+        p = p.quantize(Decimal(1))
     full_days, full_max = int(pol.get("full_days", 14)), Decimal(str(pol.get("full_max_progress_pct", 30)))
     paid = sum((Decimal(i["price"]) * int(i["qty"]) for i in order["cart"]), Decimal(0))
     if days <= full_days and p <= full_max:
