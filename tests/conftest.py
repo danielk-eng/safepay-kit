@@ -42,4 +42,7 @@ def _reset_ip_rate_limit():
         web._hits.clear()
     except Exception:
         pass
+    from safepay import kya
+    kya.set_registry(kya.Registry(Store()))      # cross-business agent registry: fresh per test
     yield
+    kya.set_registry(None)

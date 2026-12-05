@@ -68,6 +68,14 @@ class AgentCheck:
     error: str = ""
 
 
+def _kya_failed(com, kid, pub, why):
+    try:
+        from .kya import registry
+        registry().failed(com, kid, pub, why)
+    except Exception:
+        pass
+
+
 def verify_agent(com: Commerce, method: str, path: str, headers: Mapping[str, str],
                  now: float | None = None) -> AgentCheck:
     conf = com.cfg.x402 or {}
@@ -91,9 +99,16 @@ def verify_agent(com: Commerce, method: str, path: str, headers: Mapping[str, st
         Ed25519PublicKey.from_public_bytes(_b64d(pub)).verify(
             _b64d(sig), signing_string(method, path, created, nonce, headers.get("x-payment", "")))
     except (InvalidSignature, ValueError):
+        _kya_failed(com, kid, pub, "bad signature")
         return AgentCheck(False, error="bad signature")
     if not com.store.use_nonce(f"x402:{kid}:{nonce}"):  # replay protection, after the signature is valid
+        _kya_failed(com, kid, pub, "replay")
         return AgentCheck(False, error="nonce already used")
+    from .kya import registry
+    ok, why = registry().admit(com, kid, pub)     # Know Your Agent: one identity across all businesses
+    if not ok:
+        com.store.audit("kya", "agent.refused", {"agent": kid, "why": why})
+        return AgentCheck(False, error=why)
     com.store.audit("x402", "agent.verified", {"agent": kid})
     return AgentCheck(True, kid)
 

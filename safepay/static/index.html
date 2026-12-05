@@ -105,11 +105,12 @@
       <div class="tabs" id="tabs">
         <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="neg">Торг агентов</button><button data-t="use">Счёт по факту</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="neg">Торг агентов</button><button data-t="use">Счёт по факту</button><button data-t="kya">Агенты покупателей</button><button data-t="pro">Агент сам</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
       <div class="pane" id="p-neg"><div id="neg" class="mute">…</div></div>
+      <div class="pane" id="p-kya"><div id="kyab" class="mute">…</div></div>
       <div class="pane" id="p-use"><div id="use" class="mute">…</div></div>
       <div class="pane" id="p-pro"><div id="pro" class="mute">…</div></div>
       <div class="pane" id="p-ph"><div id="phone" class="mute">…</div></div>
@@ -211,6 +212,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'pro') loadPro();
   if (b.dataset.t === 'neg') loadNeg();
   if (b.dataset.t === 'use') loadUse();
+  if (b.dataset.t === 'kya') loadKya();
 });
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
@@ -229,6 +231,15 @@ async function loadDunning(){
     </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
 }
 const NST = {counter:'встречная цена', accepted:'принято', rejected:'отказ'};
+async function loadKya(){
+  const d = await api(`/api/${M.id}/agents`);
+  const LV = {trusted:'надёжный', new:'новый', risky:'должник в других бизнесах', blocked_somewhere:'заблокирован где-то', quarantined:'карантин'};
+  const row = a => { const t = a.totals || {}; const per = Object.entries(a.per_business||{}).map(([m,p]) => `${esc(m)} (как «${esc(p.kid)}»): ${p.orders} заказ., оплачено ${p.paid}, не оплачено ${p.unpaid}${p.sig_failures ? ', неверных подписей ' + p.sig_failures : ''}`).join('<br>');
+    return `<tr><td class="mono">${esc(a.fp)}<br><span class="mute">здесь: ${esc(a.kid_here||'—')}</span></td><td><b>${esc(LV[a.level]||a.level)}</b><br><span class="mute">бизнесов: ${a.businesses}</span></td><td style="font-size:12px">${per || '<span class="mute">ещё не обращался</span>'}${(a.signals||[]).map(s => `<div class="lvl-high">+${s.points} риск: ${esc(s.why)}</div>`).join('')}</td><td><button class="ghost" data-fp="${esc(a.fp)}" data-b="${a.blocked_here ? 0 : 1}">${a.blocked_here ? 'Разблокировать' : 'Заблокировать'}</button></td></tr>`; };
+  $('#kyab').innerHTML = `<p class="mute" style="margin-top:0">Агент покупателя — это его ключ Ed25519, а не имя: один ключ под разными именами в разных бизнесах — один агент. Реестр общий для всех бизнесов на рантайме: история оплат читается из заказов каждого бизнеса, неоплаченные счета в двух бизнесах → в третьем заказ уходит владельцу до выставления счёта. Блок владельца действует в его бизнесе; заблокирован в ${d.quarantine_after}+ бизнесах → карантин везде. Не больше ${d.velocity_per_min} подписанных запросов в минуту на ключ по всем бизнесам.</p>
+  <table>${d.agents.map(row).join('') || '<tr><td class="mute">агентов нет</td></tr>'}</table>`;
+  document.querySelectorAll('[data-fp]').forEach(b => b.onclick = async () => { await ownerPost(`/api/${M.id}/agents/${b.dataset.fp}/block`, {blocked: b.dataset.b === '1'}); loadKya(); });
+}
 async function loadUse(){
   const d = await api(`/api/${M.id}/usage`);
   if (!d.meters.length) { $('#use').innerHTML = '<p class="mute">У этого бизнеса нет метров (usage: в YAML). Откройте йога-студию.</p>'; return; }

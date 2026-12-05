@@ -159,6 +159,15 @@ class RiskEngine:
                 sig.append(Signal("channel_burst", 20, f"{len(burst)} заказов через канал {ch} за "
                                                        f"{self.window.seconds // 60} мин"))
 
+        try:                                   # Know Your Agent: the same key across every business
+            from .kya import agent_of, registry
+            fp = agent_of(self.c, order["customer"])
+            if fp:
+                for x in registry().reputation(fp, exclude_order=order["order_id"])["signals"]:
+                    sig.append(Signal(x["code"], x["points"], x["why"]))
+        except Exception:
+            pass
+
         score = min(100, sum(s.points for s in sig))
         level = "high" if score >= self.review_at else "medium" if score >= self.warn_at else "low"
         return RiskVerdict(order["order_id"], score, level, sig)

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import datetime as dt
 import random
+import base64
+import hashlib
 from decimal import Decimal
 from urllib.parse import parse_qs, urlparse
 
@@ -373,3 +375,86 @@ def usage_billing(clients: int = 200, seed: int = 41) -> dict:
             "events_refused_over_cap": refused, "wrong_amounts": wrong, "double_invoices": double,
             "invoices_via_mcp": invoices, "within_mandate": clients - to_owner_expected, "over_mandate_to_owner": to_owner, "billed_rub": str(billed),
             "unit_price": str(price), "cap_units": cap}
+
+
+def kya(agents: int = 120, orders_per_agent: int = 8, seed: int = 53) -> dict:
+    """Know Your Agent on the two demo businesses (real catalogs). Buyer agents with ONE key each place
+    orders at both businesses: honest (pay 90%), deadbeat (never pay). Compared with the same run where
+    every business only sees its own history. Measured: invoices issued to deadbeats, honest orders held."""
+    import dataclasses
+    import datetime as dt
+    import pathlib
+    from decimal import Decimal
+    from safepay import kya as K
+    from safepay.commerce import Commerce
+    from safepay.config import load_config
+    from safepay.fake_mcp import FakeYooKassaMCP
+    from safepay.mandates import MandateSigner, new_open_mandate
+    from safepay.store import Store
+
+    class LocalOnly(K.Registry):
+        def reputation(self, fp, exclude_order=None):
+            r = super().reputation(fp, exclude_order)
+            return {**r, "signals": []}
+
+    root = pathlib.Path(__file__).resolve().parents[1] / "merchants"
+
+    def run(reg_cls):
+        rnd = random.Random(seed)
+        reg = reg_cls(Store(), velocity_per_min=10 ** 6)
+        K.set_registry(reg)
+        coms = []
+        clock = [dt.datetime.now(dt.timezone.utc)]
+        for stem in ("yoga_studio", "online_school"):
+            cfg = dataclasses.replace(load_config(root / f"{stem}.yaml"), daily_cap=Decimal("1000000000"))
+            signer = MandateSigner("eval")
+            com = Commerce(cfg, FakeYooKassaMCP(), Store(), signer)
+            com.risk.now = lambda: clock[0]
+            m = new_open_mandate(signer, cfg.merchant_id, budget=Decimal("1000000000"),
+                                 max_per_order=Decimal("100000"), max_invoices=100000)
+            com.store.save_mandate(m)
+            coms.append((com, m["id"], [i for i in cfg.catalog if i.sku not in com._usage_skus()]))
+        res = {"deadbeat_invoices": 0, "deadbeat_rub": Decimal(0), "deadbeat_held": 0,
+               "honest_orders": 0, "honest_held": 0, "deadbeat_orders": 0}
+        pubs = {}
+        for a in range(agents):
+            kind = "deadbeat" if a % 4 == 0 else "honest"
+            pub = base64.urlsafe_b64encode(hashlib.sha256(f"agent{a}".encode()).digest()).decode().rstrip("=")
+            for com, _, _ in coms:
+                kid = f"a{a}-{com.cfg.merchant_id}"
+                agents_cfg = dict((com.cfg.x402 or {}).get("agents") or {})
+                agents_cfg[kid] = pub
+                object.__setattr__(com.cfg, "x402", {**(com.cfg.x402 or {}), "agents": agents_cfg})
+                reg.admit(com, kid, pub)
+            pubs[a] = (kind, pub)
+        for step in range(orders_per_agent):
+            for a in rnd.sample(range(agents), agents):
+                kind, _ = pubs[a]
+                com, mid, cat = rnd.choice(coms)
+                clock[0] += dt.timedelta(minutes=11)
+                item = rnd.choice(cat)
+                kid = f"a{a}-{com.cfg.merchant_id}"
+                r = com.create_checkout(f"x402:{kid}", [{"sku": item.sku, "qty": 1}], mandate_id=mid)
+                oid = r.data["order"]["order_id"]
+                done = com.complete_checkout(oid, mid)
+                res[f"{kind}_orders"] += 1
+                if done.status == "pending_approval":
+                    res[f"{kind}_held"] += 1
+                    com.store.update_order(oid, status="canceled")
+                    continue
+                if kind == "deadbeat":
+                    res["deadbeat_invoices"] += 1
+                    res["deadbeat_rub"] += Decimal(done.data["order"]["amount"])
+                    com.store.update_order(oid, status="expired")
+                else:
+                    com.store.update_order(oid, status="completed" if rnd.random() < 0.9 else "expired")
+        K.set_registry(None)
+        return res
+
+    with_kya, local = run(K.Registry), run(LocalOnly)
+    return {"agents": agents, "deadbeats": agents // 4, "orders_per_agent": orders_per_agent,
+            "deadbeat_invoices": {"kya": with_kya["deadbeat_invoices"], "per_business_only": local["deadbeat_invoices"]},
+            "deadbeat_invoice_rub": {"kya": str(with_kya["deadbeat_rub"]), "per_business_only": str(local["deadbeat_rub"])},
+            "honest_held_for_owner": {"kya": f"{with_kya['honest_held']}/{with_kya['honest_orders']}",
+                                      "per_business_only": f"{local['honest_held']}/{local['honest_orders']}"},
+            "note": "агент = ключ Ed25519; один ключ под разными именами в двух бизнесах — один агент"}

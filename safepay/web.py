@@ -83,8 +83,21 @@ def _alias(merchant: str) -> str:
     return _ALIASES.get(merchant, merchant)
 
 
+def _kya():
+    """Cross-business agent registry; reputation reads each business's own orders through its kit."""
+    from .kya import registry
+    r = registry()
+    if r.resolver is None:
+        r.resolver = lambda mid: kit(mid).c.store
+    return r
+
+
 def kit(merchant: str):
     merchant = _alias(merchant)
+    try:
+        _kya()
+    except Exception:
+        pass
     with _lock:
         if merchant in _kits:
             return _kits[merchant]
@@ -1126,3 +1139,23 @@ async def usage_close(merchant: str, customer: str, req: Request):
         return Metering(k.c).close(customer, str(body.get("meter", "")), k.mandate_id, actor="owner").as_dict()
     except CheckoutError as e:
         raise HTTPException(400, str(e))
+
+
+@app.get("/api/{merchant}/agents")
+def agents(merchant: str):
+    """Know Your Agent: buyer agents this business knows, with reputation across every business on the runtime."""
+    k = kit(merchant)
+    r = _kya()
+    return {"agents": r.overview(k.c), "velocity_per_min": r.velocity, "quarantine_after": r.quarantine_after,
+            "businesses_on_runtime": merchant_ids()[:20]}
+
+
+@app.post("/api/{merchant}/agents/{fp}/block")
+async def agent_block(merchant: str, fp: str, req: Request):
+    """Owner blocks (or unblocks: {"blocked": false}) an agent key at this business. Owner only."""
+    body = await req.json() if (await req.body()) else {}
+    _owner(req, body)
+    k = kit(merchant)
+    rep = _kya().block(k.c.cfg.merchant_id, fp[:16], bool(body.get("blocked", True)))
+    k.c.store.audit("owner", "kya.block" if body.get("blocked", True) else "kya.unblock", {"fp": fp[:16]})
+    return rep
