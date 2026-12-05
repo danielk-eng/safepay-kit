@@ -420,7 +420,7 @@ class Kit:
         return cart_reply(od, u.note if u.note in NOTES else ""), [call]
 
     _REFUND_INTENT = re.compile(r"\b(?:верн(?:у|и|ите|уть|ули)\w*|возврат\w*|возмест\w*)", re.I)
-    _REFUND_NEG = re.compile(r"\bне\b|\bнет\b|\bесли\b|\bможно ли\b|\?", re.I)
+    _REFUND_NEG = re.compile(r"\bне\s+(?:хочу|надо|нужн\w*|буду|верн\w*|возвращ\w*|прос\w*)|\bнет\b|\bесли\b|\bможно ли\b|\?", re.I)
 
     def _code_refund(self, actor: str, text: str) -> tuple[str, list[dict]] | None:
         """«хочу вернуть деньги за курс SEO» → a refund request for the buyer's own paid order, by code: the amount
@@ -446,6 +446,8 @@ class Kit:
             return (f"Запрос на возврат оформлен: {title}, заказ {o['order_id']} на {_rub(o['amount'])}.\n"
                     + (f"По правилам: {why}.\n" if why else "") + f"Рекомендуемая сумма возврата — **{_rub(d['amount'])}**. "
                     "Решение принимает владелец; как только он решит, сообщу.", [call])
+        if r.status == "pending_owner":
+            return f"Запрос на возврат по заказу {o['order_id']} уже у владельца — решение за ним, сообщу.", [call]
         if r.status in ("denied", "manual_review"):
             return f"Возврат по заказу {o['order_id']} не оформлен: {r.message}.", [call]
         return None

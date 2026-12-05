@@ -151,5 +151,7 @@ def test_refund_request_by_code_without_llm(tmp_path):
     assert "Рекомендуемая сумма возврата" in t.reply and "9\u00a0800" in t.reply and "Решение принимает владелец" in t.reply
     ap = k.c.store.approvals("pending")
     assert len(ap) == 1 and ap[0]["kind"] == "refund" and ap[0]["order_id"] == o["order_id"]
+    t = k.chat("customer", "stu", "хочу вернуть деньги за курс SEO, не подошёл")      # a reason with «не» is still a request
+    assert t.tool_calls[0]["status"] == "pending_owner"
     t = k.chat("customer", "stu", "не хочу возврат")            # negation: never a refund request
     assert not any(c["tool"] == "request_refund" for c in t.tool_calls)
