@@ -318,6 +318,33 @@ async def api_complete(merchant: str, order_id: str, req: Request):
     return {**k.c.complete_checkout(order_id).as_dict(), "mode": "public_demo" if agent == "demo" else "agent"}
 
 
+_warm: dict[str, tuple[float, dict]] = {}
+
+
+@app.post("/api/{merchant}/warmup")
+def warmup(merchant: str, req: Request):
+    """Wake this instance before the first chat message: kit + DB connection + one tiny LLM call (cached 60 s)."""
+    import time as _t
+    _rate_limit(req)
+    t0 = _t.monotonic()
+    k = kit(merchant)
+    k.c.store.kv_get("warmup")                       # opens the DB connection
+    out = {"ok": True, "kit_ms": int((_t.monotonic() - t0) * 1000), "llm": bool(k.llm)}
+    hit = _warm.get(merchant)
+    if hit and _t.monotonic() - hit[0] < 60:
+        return {**out, **hit[1], "cached": True}
+    if k.llm:
+        t1 = _t.monotonic()
+        try:
+            k.llm.chat([{"role": "user", "content": "Ответь одним словом: ок"}], max_tokens=5)
+            info = {"llm_ms": int((_t.monotonic() - t1) * 1000), **{x: k.llm.last.get(x) for x in ("model", "fallback")}}
+        except Exception as e:
+            info = {"llm_ms": int((_t.monotonic() - t1) * 1000), "llm_error": type(e).__name__}
+        _warm[merchant] = (_t.monotonic(), info)
+        out |= info
+    return out
+
+
 @app.post("/api/{merchant}/chat")
 async def chat(merchant: str, req: Request):
     _rate_limit(req)

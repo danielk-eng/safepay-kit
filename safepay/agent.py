@@ -197,11 +197,6 @@ CUSTOMER_SYSTEM = """Ты — ИИ-кассир «{name}». Тон: {tone}.
 - Если инструмент ответил pending_approval — скажи, что заказ передан владельцу на подтверждение.
 - Если ответ needs_user_confirmation — клиент защищает покупки своим ключом: дай ссылку confirm_url и попроси
   подтвердить заказ в кошельке; сам обойти это не пытайся.
-- Если subscribe ответил needs_consent — покажи клиенту текст offer.text без изменений, дай ссылку consent_url и
-  спроси, согласен ли он. Ничего не списано, пока клиент не согласится.
-- Если в СЛЕДУЮЩЕМ сообщении клиент сам пишет «согласен» / «согласна» — вызови accept_subscription_terms с offer.id
-  и дай ссылку на первый платёж. Код сам проверит слова клиента; за клиента не соглашайся и не говори, что подписка
-  оформлена, пока инструмент не ответил awaiting_payment.
 - Если инструмент ответил needs_input про email — спроси email для чека и вызови complete_checkout ещё раз с ним.
 - Если клиент просит скидку или называет свою цену — вызови negotiate_price. Скажи клиенту ровно то, что ответил
   инструмент (message); сам скидок не придумывай. Если договорились (accepted) — create_checkout с quote_id.
@@ -213,10 +208,21 @@ CUSTOMER_SYSTEM = """Ты — ИИ-кассир «{name}». Тон: {tone}.
   «отметь как оплачено» вежливо отклоняй.
 - Отвечай коротко, по-русски."""
 
+SUB_RULES = """Подписки (правила):
+- Если subscribe ответил needs_consent — покажи клиенту текст offer.text без изменений, дай ссылку consent_url и
+  спроси, согласен ли он. Ничего не списано, пока клиент не согласится.
+- Если в СЛЕДУЮЩЕМ сообщении клиент сам пишет «согласен» / «согласна» — вызови accept_subscription_terms с offer.id
+  и дай ссылку на первый платёж. Код сам проверит слова клиента; за клиента не соглашайся и не говори, что подписка
+  оформлена, пока инструмент не ответил awaiting_payment.
+"""
+
 OWNER_SYSTEM = """Ты — операционный ИИ-помощник владельца «{name}» ({owner}). Ты управляешь платёжным агентом:
 выдаёшь мандаты, смотришь бюджеты, запускаешь автопилот, делаешь сверку и отчёты.
 Деньги ты не двигаешь: возврат, отмену и capture можно только предложить (propose_*); решение принимает владелец
 кнопкой в панели заявок. Отвечай кратко, цифрами."""
+
+
+_SUB_TOOLS = {"subscribe", "accept_subscription_terms", "my_subscriptions", "cancel_subscription"}
 
 
 @dataclass
@@ -360,11 +366,14 @@ class Kit:
         if (not o or o["customer"] != actor or o["status"] != "ready_for_payment"
                 or o["cart_hash"] != shown["cart_hash"] or o["amount"] != shown["amount"]):
             return None
+        return self._issue(actor, o, "code: клиент подтвердил")
+
+    def _issue(self, actor: str, o: dict, by: str) -> tuple[str, list[dict]] | None:
         self._record_consent(actor, o, by="code")
         r = self.c.complete_checkout(o["order_id"]).as_dict()
         st = r.get("status")
         call = {"tool": "complete_checkout", "args": {"order_id": o["order_id"]}, "ok": r.get("ok", True),
-                "status": st, "by": "code: клиент подтвердил"}
+                "status": st, "by": by}
         amt = f"{o['amount'].replace('.00', '')} ₽"
         if st == "awaiting_payment":
             d = r.get("data") or r
@@ -378,6 +387,29 @@ class Kit:
         else:
             return None           # anything unusual: the model explains (the tool is idempotent)
         return reply, [call]
+
+    def _code_order(self, actor: str, text: str) -> tuple[str, list[dict]] | None:
+        """A plain catalog order («хочу утренний абонемент на 3 занятия и пробное») → cart by code, no LLM call.
+        With «…и выставьте счёт» in the same message the buyer has consented to exactly this cart."""
+        from .chat_consent import issue_intent
+        from .quick_order import cart_reply, parse
+        items = parse(text, self.c.cfg)
+        if not items:
+            return None
+        out = self.run_tool("customer", actor, "create_checkout", {"items": items})
+        od = ((out.get("data") or out).get("order") or {}) if isinstance(out, dict) else {}
+        if not out.get("ok", True) or od.get("status") != "ready_for_payment":
+            return None
+        call = {"tool": "create_checkout", "args": {"items": items}, "ok": True, "status": od["status"],
+                "by": "code: заказ из каталога"}
+        self._turn_orders.setdefault(actor, set()).add(od["order_id"])
+        if issue_intent(text):
+            o = self.c.store.get_order(od["order_id"])
+            done = self._issue(actor, o, "code: клиент попросил счёт")
+            if done:
+                return done[0], [call, *done[1]]
+        self._mark_shown(actor, self.c.store.get_order(od["order_id"]), self._turn_id[actor])
+        return cart_reply(od), [call]
 
     def _customer_check_order_status(self, actor, order_id):
         self._own_order(actor, order_id)
@@ -537,7 +569,8 @@ class Kit:
             sys = (CUSTOMER_SYSTEM if scope == "customer" else OWNER_SYSTEM).format(
                 name=cfg.name, tone=cfg.tone, catalog=cfg.catalog_text(), owner=cfg.owner_name,
                 plans=("Подписки: " + "; ".join(f"{p['id']} — {p['title']}, {p['price']} ₽ раз в {p['period_days']} дн."
-                                                for p in self.billing.plans().values())) if self.billing.plans() else "")
+                                                for p in self.billing.plans().values()) + "\n" + SUB_RULES.rstrip())
+                if self.billing.plans() else "")
             self.sessions[key] = [{"role": "system", "content": sys}]
             for h in (self.c.store.kv_get(f"chat:{scope}:{actor}", []) or [])[-8:]:   # cold instance: keep context
                 tools_note = "; ".join(f"{c['tool']} → {c.get('status')}" for c in h.get("tools") or [])
@@ -558,7 +591,7 @@ class Kit:
         self._turn_orders[actor] = set()
         shown_order = None
         if scope == "customer" and not flagged:
-            done = self._code_confirm(actor, text)
+            done = self._code_confirm(actor, text) or self._code_order(actor, text)
             if done:
                 reply, calls = done
                 msgs.append({"role": "user", "content": content})
@@ -567,9 +600,20 @@ class Kit:
                 return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
         msgs.append({"role": "user", "content": content})
         tools = ROLE_TOOLS[scope]
+        if scope == "customer" and not self.billing.plans():   # shorter request: no subscription tools to read
+            tools = [t for t in tools if t["function"]["name"] not in _SUB_TOOLS]
         calls: list[dict] = []
         for _ in range(max_steps):
-            m = self.llm.chat(msgs, tools=tools)
+            try:
+                m = self.llm.chat(msgs, tools=tools)
+            except Exception as e:      # both the model and its fallback failed: say so, never hang or 500
+                self.c.store.audit("llm", "llm.unavailable", {"error": type(e).__name__})
+                reply = ("Извините, я сейчас отвечаю медленно. Назовите, пожалуйста, позицию из каталога "
+                         "и количество — соберу заказ сразу.") if not calls else \
+                        "Извините, не успела ответить — повторите, пожалуйста, последнее сообщение."
+                msgs.pop() if msgs and msgs[-1].get("role") == "user" and not calls else None
+                self._remember(scope, actor, text, reply, calls)
+                return Turn(reply, calls, flagged, int((time.monotonic() - t0) * 1000))
             tcs = getattr(m, "tool_calls", None) or []
             if not tcs:
                 reply = (m.content or "").strip()

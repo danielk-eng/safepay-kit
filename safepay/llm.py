@@ -42,7 +42,7 @@ def provider_config(env: dict | None = None) -> dict:
 
 class LLM:
     def __init__(self, base_url: str | None = None, api_key: str | None = None, model: str | None = None,
-                 timeout: float = 60.0):
+                 timeout: float | None = None):
         from openai import OpenAI
 
         pc = provider_config()
@@ -51,17 +51,45 @@ class LLM:
             raise RuntimeError(f"{pc['key_env']} is not set")
         self.provider = pc["provider"]
         self.model = model or pc["model"]
-        self._client = OpenAI(base_url=base_url or pc["base_url"], api_key=key, timeout=timeout,
-                              max_retries=int(os.environ.get("LLM_MAX_RETRIES", "2")))   # backoff on 429/5xx/timeouts
+        # Fast first try (short timeout, no retries); on timeout/429/5xx one try on the fallback model
+        # (LLM_FALLBACK_MODEL, default: the free model) with a longer timeout. The chat never hangs for a minute.
+        self.timeout = float(timeout or os.environ.get("LLM_TIMEOUT", "15"))
+        self.fallback_model = os.environ.get("LLM_FALLBACK_MODEL") or (DEFAULT_MODEL if pc["provider"] == "tokenrouter"
+                                                                       else self.model)
+        self.fallback_timeout = float(os.environ.get("LLM_FALLBACK_TIMEOUT", "30"))
+        # The free model always "thinks"; low effort cuts the first-token wait (LLM_REASONING_EFFORT="" disables)
+        self.reasoning_effort = os.environ.get("LLM_REASONING_EFFORT", "low" if pc["provider"] == "tokenrouter" else "")
+        self.last: dict[str, Any] = {}
+        self._client = OpenAI(base_url=base_url or pc["base_url"], api_key=key, timeout=self.timeout, max_retries=0)
 
     def __repr__(self) -> str:
         return f"LLM(provider={self.provider!r}, model={self.model!r})"
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None, temperature: float = 0.2) -> Any:
-        kw: dict[str, Any] = {"model": self.model, "messages": messages, "temperature": temperature}
+    def chat(self, messages: list[dict], tools: list[dict] | None = None, temperature: float = 0.2,
+             max_tokens: int | None = None) -> Any:
+        import time
+        kw: dict[str, Any] = {"messages": messages, "temperature": temperature}
         if tools:
             kw["tools"] = tools
-        return self._client.chat.completions.create(**kw).choices[0].message
+        if max_tokens:
+            kw["max_tokens"] = max_tokens
+        if self.reasoning_effort:
+            kw["extra_body"] = {"reasoning_effort": self.reasoning_effort}
+        t0 = time.monotonic()
+        try:
+            m = self._client.chat.completions.create(model=self.model, **kw).choices[0].message
+            self.last = {"model": self.model, "fallback": False, "ms": int((time.monotonic() - t0) * 1000)}
+            return m
+        except Exception as e:      # timeout, rate limit, 5xx, unknown parameter: one fallback attempt
+            first = type(e).__name__
+            if first == "BadRequestError":
+                kw.pop("extra_body", None)      # a provider that rejects reasoning_effort: retry without it
+        t1 = time.monotonic()
+        m = self._client.with_options(timeout=self.fallback_timeout, max_retries=1).chat.completions.create(
+            model=self.fallback_model, **kw).choices[0].message
+        self.last = {"model": self.fallback_model, "fallback": True, "first_error": first,
+                     "ms": int((time.monotonic() - t0) * 1000), "fallback_ms": int((time.monotonic() - t1) * 1000)}
+        return m
 
     def json(self, system: str, user: str) -> dict:
         msg = self.chat([{"role": "system", "content": system + "\nОтвечай ТОЛЬКО JSON-объектом."},

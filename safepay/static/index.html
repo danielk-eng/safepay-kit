@@ -22,6 +22,8 @@
   .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
   .card h2 { font-size:15px; margin:0 0 10px; }
   #chat { height:420px; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:4px; }
+  .typing { color:#888; font-style:italic; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity:.45 } }
   .msg { max-width:88%; padding:8px 10px; border-radius:10px; white-space:pre-wrap; word-wrap:break-word; }
   .me { align-self:flex-end; background:#e8f0fe; }
   .bot { align-self:flex-start; background:#f1f3f4; }
@@ -162,7 +164,7 @@ async function api(path, opts={}) {
 function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function qrFor(s){ const u = (String(s||'').match(/https:\/\/(?:[\w-]+\.)*(?:yookassa|yoomoney)\.ru\/[^\s)]+/) || [])[0];
   return u ? `<div class="qr"><img alt="QR оплаты" width="132" height="132" src="/api/${M.id}/qr.svg?url=${encodeURIComponent(u)}" onerror="this.parentNode.remove()"><span class="mute" style="font-size:11px">тот же счёт QR-кодом — оплатить с телефона</span></div>` : ''; }
-function linkify(s){ return esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(https:\/\/[^\s)<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+function linkify(s){ return esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>').replace(/(https:\/\/[^\s)<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
 function saveChat(){ try { if (M) localStorage['chat_'+M.id] = $('#chat').innerHTML.slice(-60000); } catch(e) {} }
 function add(cls, html){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').appendChild(d); $('#chat').scrollTop=1e9; saveChat(); return d; }
 async function loadMerchants(){
@@ -182,17 +184,22 @@ function setMerchant(id){
   $('#chips').innerHTML = (CHIPS[id]||[]).map(t => `<button class="ghost">${esc(t)}</button>`).join('');
   [...$('#chips').children].forEach(b => b.onclick = () => { $('#text').value = b.textContent; send(); });
   refresh(); loadBrief(false);
+  api(`/api/${id}/warmup`, {method:'POST', body:'{}'}).catch(() => {});   // wake the instance + model before the 1st message
   const tab = new URLSearchParams(location.search).get('tab');
   if (tab) { const b = document.querySelector(`[data-t="${tab}"]`); if (b) b.click(); }
 }
 async function send(){
   const text = $('#text').value.trim(); if (!text) return;
   $('#text').value=''; add('me', esc(text));
-  const wait = add('bot', '…');
+  const wait = add('bot', '<span class="typing">печатает…</span>');
+  const t0 = Date.now();
+  const tick = setInterval(() => { const s = Math.round((Date.now() - t0) / 1000);
+    if (s >= 2) wait.innerHTML = `<span class="typing">печатает… ${s} с</span>`; }, 1000);
   try {
     const r = await api(`/api/${M.id}/chat`, {method:'POST', body: JSON.stringify({text, customer: $('#customer').value})});
-    wait.innerHTML = linkify(r.reply) + qrFor(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')+(t.by?' ('+esc(t.by)+')':'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
-  } catch(e) { wait.textContent = 'Ошибка: ' + e.message; }
+    clearInterval(tick);
+    wait.innerHTML = linkify(r.reply) + qrFor(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')+(t.by?' ('+esc(t.by)+')':'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '') + (r.ms != null ? `<div class="tools">⏱ ${(r.ms/1000).toFixed(1)} с</div>` : '');
+  } catch(e) { clearInterval(tick); wait.textContent = 'Ошибка: ' + e.message; }
   saveChat(); refresh();
 }
 let refreshing = false;
