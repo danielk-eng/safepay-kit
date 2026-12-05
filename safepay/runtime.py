@@ -1,7 +1,7 @@
 """Build a merchant runtime from environment + merchant YAML."""
 from __future__ import annotations
 
-import os
+import os  # noqa: F401
 from decimal import Decimal
 
 from .agent import Kit
@@ -10,10 +10,12 @@ from .commerce import Commerce
 from .config import MerchantConfig, load_config
 from .fake_mcp import FakeYooKassaMCP
 from .llm import LLM
+from .approvals import ApprovalGateway, default_executor
+from .events import EventGateway
 from .mandates import MandateSigner, budget_state, check_open_mandate, new_open_mandate
 from .mcp_client import YooKassaMCP
-from .refunds import RefundDesk, executor_from_env, llm_triage
-from .store import Store
+from .refunds import RefundDesk, llm_triage
+from .store import Store, store_for
 
 
 def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigner) -> str | None:
@@ -39,18 +41,18 @@ def ensure_agent_mandate(cfg: MerchantConfig, store: Store, signer: MandateSigne
 def build_kit(merchant_path: str | None = None, db_path: str | None = None, live: bool | None = None,
               llm=None) -> Kit:
     cfg = load_config(merchant_path)
-    if db_path is None:
-        db_dir = os.environ.get("SAFEPAY_DB_DIR", "/tmp")
-        db_path = os.path.join(db_dir, f"safepay-{cfg.merchant_id}.db")
-    store = Store(db_path)
+    # Durable per-merchant state: Postgres (DATABASE_URL, schema per merchant) or SQLite file.
+    store = store_for(cfg.merchant_id) if db_path is None else Store(db_path, cfg.merchant_id)
     if live is None:
         live = bool(os.environ.get("YOOKASSA_MCP_TOKEN"))
     mcp = YooKassaMCP() if live else FakeYooKassaMCP()
     signer = MandateSigner()
-    commerce = Commerce(cfg, mcp, store, signer)
+    events = EventGateway(store, mcp)
+    commerce = Commerce(cfg, mcp, store, signer, events)
     if llm is None and os.environ.get("LLM_API_KEY"):
         llm = LLM()
-    refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, executor_from_env())
+    gateway = ApprovalGateway(commerce, default_executor())
+    refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, gateway=gateway)
     mid = ensure_agent_mandate(cfg, store, signer)
     kit = Kit(commerce, llm, refunds, Autopilot(commerce), default_mandate_id=lambda: mid)
     kit.live = live
