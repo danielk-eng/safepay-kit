@@ -26,13 +26,23 @@ from safepay.x402 import sign_request  # noqa: E402
 
 args = sys.argv[1:] + ["http://127.0.0.1:8000", "yoga_studio", "pass8", "2", "10500"][len(sys.argv[1:]):]
 base, merchant, sku, qty, budget = args[0].rstrip("/"), args[1], args[2], int(args[3]), Decimal(args[4])
-# Identity: the public demo key by default. SAFEPAY_AGENT_SEED/SAFEPAY_AGENT_KID override it — a fresh seed means
-# a fresh registry reputation (the demo key's history accrues across rehearsals). The key id must be allowlisted:
-# merchant yaml x402.agents or POST /api/{merchant}/agents/register by the owner.
+# Identity: the public demo key by default. SAFEPAY_AGENT_SEED overrides it — a fresh seed means a fresh registry
+# reputation (the demo key's unpaid test invoices accrue across rehearsals, so the registry rightly escalates its
+# checkouts to the owner). With SAFEPAY_AGENT_REGISTER=1 the owner allowlists the key first (same flow as
+# x402_agent.py --fresh-key); SAFEPAY_OWNER_PIN is passed when the deployment has one.
+import base64 as _b64
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
 seed = os.environ.get("SAFEPAY_AGENT_SEED", "safepay-demo-agent")
-kid = os.environ.get("SAFEPAY_AGENT_KID", "demo-agent")
 key = Ed25519PrivateKey.from_private_bytes(hashlib.sha256(seed.encode()).digest())
+pub = _b64.urlsafe_b64encode(key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).rstrip(b"=").decode()
+kid = os.environ.get("SAFEPAY_AGENT_KID") or ("demo-agent" if seed == "safepay-demo-agent"
+                                              else "agent-" + hashlib.sha256(pub.encode()).hexdigest()[:8])
 extra = {"x-vercel-protection-bypass": os.environ["VERCEL_BYPASS"]} if os.environ.get("VERCEL_BYPASS") else {}
+if os.environ.get("SAFEPAY_AGENT_REGISTER") == "1":
+    reg = httpx.post(f"{base}/api/{merchant}/agents/register", timeout=60, headers=extra,
+                     json={"kid": kid, "pub": pub, "pin": os.environ.get("SAFEPAY_OWNER_PIN", "")})
+    print(f"0) owner registers agent key {kid} ->", reg.status_code, reg.text[:120])
 
 
 def post(path: str, body: dict) -> dict:
