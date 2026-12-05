@@ -52,3 +52,11 @@ agent_mandate:
   hours: 168
   allowed_skus: [trial, single, pass8, private]
   purpose: Продажа занятий и абонементов в мессенджере
+
+# x402 adapter: external agents sign requests with Ed25519 (see safepay/x402.py).
+# "demo-agent" is a PUBLIC test key derived from the seed "safepay-demo-agent" (examples/x402_agent.py).
+x402:
+  require_signature: true
+  max_skew_seconds: 300
+  agents:
+    demo-agent: dqFRwN8ghJRL01QEccaIKZg3ehzkloJFdwSFnediQ8M
