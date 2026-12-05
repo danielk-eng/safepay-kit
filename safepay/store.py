@@ -14,14 +14,15 @@ CREATE TABLE IF NOT EXISTS orders (
   order_id TEXT PRIMARY KEY,
   intent_key TEXT UNIQUE,
   customer TEXT NOT NULL,
-  sku TEXT NOT NULL,
-  qty INTEGER NOT NULL,
+  cart TEXT NOT NULL,              -- canonical JSON [{sku,title,price,qty}]
+  cart_hash TEXT NOT NULL,
   amount TEXT NOT NULL,
   currency TEXT NOT NULL,
   invoice_id TEXT,
   payment_id TEXT,
   url TEXT,
-  status TEXT NOT NULL,            -- creating | uncertain | pending | paid | expired | failed | refunded | partially_refunded
+  mandate_id TEXT,
+  status TEXT NOT NULL,            -- open | needs_approval | creating | uncertain | pending | paid | expired | failed | refunded
   expires_at TEXT,
   reminders_sent INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
@@ -29,7 +30,7 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE TABLE IF NOT EXISTS approvals (
   approval_id TEXT PRIMARY KEY,
-  kind TEXT NOT NULL,               -- refund
+  kind TEXT NOT NULL,               -- refund | checkout (outside mandate)
   order_id TEXT NOT NULL,
   amount TEXT NOT NULL,
   reason TEXT NOT NULL,
@@ -48,6 +49,17 @@ CREATE TABLE IF NOT EXISTS audit (
   data TEXT NOT NULL,
   prev_hash TEXT NOT NULL,
   hash TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS mandates (
+  mandate_id TEXT PRIMARY KEY,
+  body TEXT NOT NULL,              -- signed JSON (see mandates.py)
+  revoked INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS idempotency (
+  key TEXT PRIMARY KEY,
+  result TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,21 +93,29 @@ class Store:
             self._db.executescript(SCHEMA)
 
     # --- orders -------------------------------------------------------
-    def create_order(self, intent_key: str, customer: str, sku: str, qty: int,
-                     amount: str, currency: str) -> tuple[dict, bool]:
-        """Insert a new order or return the existing one for this intent. (order, created?)"""
+    def create_order(self, intent_key: str, customer: str, cart: list[dict], cart_hash: str,
+                     amount: str, currency: str, mandate_id: str | None = None,
+                     status: str = "open") -> tuple[dict, bool]:
+        """Insert a new checkout or return the existing one for this intent. (order, created?)"""
         with self._lock:
             row = self._db.execute("SELECT * FROM orders WHERE intent_key=?", (intent_key,)).fetchone()
             if row:
-                return dict(row), False
+                return self._order(row), False
             oid = "SP-" + uuid.uuid4().hex[:6].upper()
             ts = now_iso()
             self._db.execute(
-                "INSERT INTO orders(order_id,intent_key,customer,sku,qty,amount,currency,status,created_at,updated_at)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?)",
-                (oid, intent_key, customer, sku, qty, amount, currency, "creating", ts, ts))
+                "INSERT INTO orders(order_id,intent_key,customer,cart,cart_hash,amount,currency,mandate_id,"
+                "status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (oid, intent_key, customer, json.dumps(cart, ensure_ascii=False, sort_keys=True), cart_hash,
+                 amount, currency, mandate_id, status, ts, ts))
             self._db.commit()
             return self.get_order(oid), True
+
+    @staticmethod
+    def _order(row) -> dict:
+        d = dict(row)
+        d["cart"] = json.loads(d["cart"])
+        return d
 
     def update_order(self, order_id: str, **fields) -> dict:
         with self._lock:
@@ -107,7 +127,7 @@ class Store:
 
     def get_order(self, order_id: str) -> dict | None:
         row = self._db.execute("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
-        return dict(row) if row else None
+        return self._order(row) if row else None
 
     def orders(self, status: str | None = None, customer: str | None = None) -> list[dict]:
         q, args = "SELECT * FROM orders WHERE 1=1", []
@@ -117,7 +137,50 @@ class Store:
         if customer:
             q += " AND customer=?"
             args.append(customer)
-        return [dict(r) for r in self._db.execute(q + " ORDER BY created_at", args)]
+        return [self._order(r) for r in self._db.execute(q + " ORDER BY created_at", args)]
+
+    def orders_by_mandate(self, mandate_id: str) -> list[dict]:
+        rows = self._db.execute("SELECT * FROM orders WHERE mandate_id=?", (mandate_id,))
+        return [self._order(r) for r in rows]
+
+    # --- mandates -----------------------------------------------------
+    def save_mandate(self, mandate: dict) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO mandates(mandate_id,body,revoked,created_at) VALUES(?,?,0,?)",
+                             (mandate["id"], json.dumps(mandate, ensure_ascii=False, sort_keys=True), now_iso()))
+            self._db.commit()
+
+    def get_mandate(self, mandate_id: str) -> dict | None:
+        row = self._db.execute("SELECT * FROM mandates WHERE mandate_id=?", (mandate_id,)).fetchone()
+        if not row:
+            return None
+        m = json.loads(row["body"])
+        m["_revoked"] = bool(row["revoked"])
+        return m
+
+    def mandates(self) -> list[dict]:
+        out = []
+        for r in self._db.execute("SELECT * FROM mandates ORDER BY created_at"):
+            m = json.loads(r["body"])
+            m["_revoked"] = bool(r["revoked"])
+            out.append(m)
+        return out
+
+    def revoke_mandate(self, mandate_id: str) -> None:
+        with self._lock:
+            self._db.execute("UPDATE mandates SET revoked=1 WHERE mandate_id=?", (mandate_id,))
+            self._db.commit()
+
+    # --- idempotency --------------------------------------------------
+    def idem_get(self, key: str) -> dict | None:
+        row = self._db.execute("SELECT result FROM idempotency WHERE key=?", (key,)).fetchone()
+        return json.loads(row["result"]) if row else None
+
+    def idem_put(self, key: str, result: dict) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR IGNORE INTO idempotency(key,result,created_at) VALUES(?,?,?)",
+                             (key, json.dumps(result, ensure_ascii=False, default=str), now_iso()))
+            self._db.commit()
 
     # --- approvals ----------------------------------------------------
     def add_approval(self, kind: str, order_id: str, amount: str, reason: str,
