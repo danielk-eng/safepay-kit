@@ -64,3 +64,12 @@ def test_llm_failure_falls_back_to_owner(env):
     oid = _paid(env)
     r = desk.request(oid, "верните")
     assert r.status == "pending_owner" and "LLM" in r.data["rationale"]
+
+
+def test_parse_amount_variants():
+    from decimal import Decimal
+    from safepay.refunds import parse_amount
+    assert parse_amount("2 500,00 ₽") == Decimal("2500.00")
+    assert parse_amount("2500.00 ₽") == Decimal("2500.00")
+    assert parse_amount("1.234,50") == Decimal("1234.50")
+    assert parse_amount("нет") is None
