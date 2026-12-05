@@ -106,9 +106,24 @@ async def chat(merchant: str, req: Request):
             "outbox": k.c.store.outbox(actor)[-5:] if scope == "customer" else []}
 
 
+AUTOPILOT_EVERY_S = int(os.environ.get("SAFEPAY_AUTOPILOT_EVERY_S", "20"))
+
+
+def _maybe_tick(k) -> None:
+    """Serverless has no background threads: the autopilot piggybacks on console polling."""
+    import datetime as dt
+    last = k.autopilot.last_tick
+    if last is None or (dt.datetime.now(dt.timezone.utc) - last).total_seconds() >= AUTOPILOT_EVERY_S:
+        try:
+            k.autopilot.tick()
+        except Exception:  # never break the console because of a transient MCP error
+            pass
+
+
 @app.get("/api/{merchant}/state")
 def state(merchant: str):
     k = kit(merchant)
+    _maybe_tick(k)
     s = k.c.store
     mandates = []
     for m in s.mandates():
