@@ -1150,6 +1150,18 @@ def agents(merchant: str):
             "businesses_on_runtime": merchant_ids()[:20]}
 
 
+@app.post("/api/{merchant}/agents/register")
+async def agent_register(merchant: str, req: Request):
+    """Owner allowlists a buyer agent's Ed25519 public key: {"kid": "...", "pub": "<base64url>"}. Owner only."""
+    from .x402 import register_agent
+    body = await req.json()
+    _owner(req, body)
+    try:
+        return register_agent(kit(merchant).c, str(body.get("kid", "")), str(body.get("pub", "")))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/api/{merchant}/agents/{fp}/block")
 async def agent_block(merchant: str, fp: str, req: Request):
     """Owner blocks (or unblocks: {"blocked": false}) an agent key at this business. Owner only."""

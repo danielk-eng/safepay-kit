@@ -68,6 +68,32 @@ class AgentCheck:
     error: str = ""
 
 
+def agent_keys(com: Commerce) -> dict[str, str]:
+    """Allowlisted agent keys: the merchant YAML plus keys the owner registered at runtime (kv)."""
+    keys = dict(((com.cfg.x402 or {}).get("agents")) or {})
+    for k, v in com.store.kv_prefix("x402:agentkey:").items():
+        keys.setdefault(k.split(":", 2)[2], v["pub"])
+    return keys
+
+
+def register_agent(com: Commerce, kid: str, pub: str, actor: str = "owner") -> dict:
+    """Owner registers a buyer agent's public key (Ed25519, raw 32 bytes, base64url) under a key id."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9._-]{1,40}", kid or ""):
+        raise ValueError("key id: 1-40 символов [A-Za-z0-9._-]")
+    try:
+        Ed25519PublicKey.from_public_bytes(_b64d(pub))
+    except Exception:
+        raise ValueError("pub: нужен публичный ключ Ed25519 (32 байта, base64url)")
+    existing = agent_keys(com).get(kid)
+    if existing and existing != pub:
+        raise ValueError("этот key id уже занят другим ключом")
+    com.store.kv_put(f"x402:agentkey:{kid}", {"pub": pub})
+    com.store.audit(actor, "x402.agent_registered", {"agent": kid})
+    from .kya import fingerprint
+    return {"kid": kid, "fp": fingerprint(pub)}
+
+
 def _kya_failed(com, kid, pub, why):
     try:
         from .kya import registry
@@ -79,7 +105,7 @@ def _kya_failed(com, kid, pub, why):
 def verify_agent(com: Commerce, method: str, path: str, headers: Mapping[str, str],
                  now: float | None = None) -> AgentCheck:
     conf = com.cfg.x402 or {}
-    agents: dict = conf.get("agents") or {}
+    agents: dict = agent_keys(com)
     kid = headers.get("x-agent-key-id")
     if not kid:
         if conf.get("require_signature", bool(agents)):

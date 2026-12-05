@@ -155,3 +155,33 @@ def test_agents_api_block_refuses_signed_calls():
     assert resp.status_code == 401 and "blocked" in resp.json()["error"]
     assert c.get(path_s, headers=sign_request(key, "demo-agent", "GET", path_s)).status_code == 402
     c.post(f"/api/yoga_studio/agents/{me['fp']}/block", json={"blocked": False})
+
+
+def test_owner_registers_fresh_agent_key():
+    from fastapi.testclient import TestClient
+    from safepay import web
+    c = TestClient(web.app)
+    k = Ed25519PrivateKey.generate()
+    pub = _pub(k)
+    sku = load_config(FIX / "merchants" / "yoga_studio.yaml").catalog[0].sku
+    path = f"/x402/yoga_studio/{sku}"
+    assert c.get(path, headers=sign_request(k, "fresh-1", "GET", path)).status_code == 401      # unknown key
+    r = c.post("/api/yoga_studio/agents/register", json={"kid": "fresh-1", "pub": pub})
+    assert r.status_code == 200 and r.json()["fp"] == kya.fingerprint(pub)
+    assert c.get(path, headers=sign_request(k, "fresh-1", "GET", path)).status_code == 402
+    # the id cannot be hijacked by another key; garbage keys refused
+    assert c.post("/api/yoga_studio/agents/register", json={"kid": "fresh-1", "pub": _pub(Ed25519PrivateKey.generate())}).status_code == 400
+    assert c.post("/api/yoga_studio/agents/register", json={"kid": "demo-agent", "pub": pub}).status_code == 400
+    assert c.post("/api/yoga_studio/agents/register", json={"kid": "x", "pub": "abc"}).status_code == 400
+    ag = c.get("/api/yoga_studio/agents").json()["agents"]
+    assert any(a["kid_here"] == "fresh-1" and a["businesses"] == 1 for a in ag)
+
+
+def test_owner_pin_guards_registration(monkeypatch):
+    from fastapi.testclient import TestClient
+    from safepay import web
+    monkeypatch.setenv("SAFEPAY_OWNER_PIN", "4242")
+    c = TestClient(web.app)
+    pub = _pub(Ed25519PrivateKey.generate())
+    assert c.post("/api/yoga_studio/agents/register", json={"kid": "p1", "pub": pub}).status_code == 403
+    assert c.post("/api/yoga_studio/agents/register", json={"kid": "p1", "pub": pub, "pin": "4242"}).status_code == 200

@@ -90,8 +90,9 @@ Visa, Mastercard и Stripe проверяют мандаты и токены н�
 Coinbase x402 возвращает в HTTP код 402 для машинных платежей в стейблкоинах. SafePay Kit делает то же на ЮKassa, а внешний агент подтверждает, кто он:
 
 ```bash
-python examples/x402_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_studio trial
-# 1) подписанный GET → HTTP 402 + {"accepts":[{"scheme":"yookassa-invoice","maxAmountRequired":"500.00",
+python examples/x402_agent.py https://safepay-kit-doug-e06f.vercel.app yoga_studio trial --fresh-key   # новый ключ, владелец регистрирует его
+# без флага — публичный demo-agent из merchants/*.yaml
+# 1) подписанный GET → HTTP 402 + {"accepts":[{"scheme":"yookassa-invoice","maxAmountRequired":"800.00",
 #    "payer":"demo-agent","orderId":"SP-…","paymentUrl":"https://yookassa.ru/my/i/…"}]}
 # 2) после оплаты: подписанный GET с X-PAYMENT: SP-… → HTTP 200 + ресурс, в X-PAYMENT-RESPONSE расписка
 curl -i https://safepay-kit-doug-e06f.vercel.app/x402/yoga_studio/trial   # без подписи → 401

@@ -40,8 +40,9 @@ def agent_kid(customer: str) -> str | None:
 
 def agent_of(com, customer: str) -> str | None:
     """Fingerprint of the agent behind an order of this business, or None (chat / anonymous)."""
+    from .x402 import agent_keys
     kid = agent_kid(customer)
-    pub = ((com.cfg.x402 or {}).get("agents") or {}).get(kid) if kid else None
+    pub = agent_keys(com).get(kid) if kid else None
     return fingerprint(pub) if pub else None
 
 
@@ -166,7 +167,8 @@ class Registry:
     def overview(self, com=None) -> list[dict]:
         out = []
         mid = com.cfg.merchant_id if com else None
-        known = {fingerprint(p): k for k, p in (((com.cfg.x402 or {}).get("agents") or {}).items())} if com else {}
+        from .x402 import agent_keys
+        known = {fingerprint(p): k for k, p in agent_keys(com).items()} if com else {}
         for key in self.store.kv_prefix("kya:agent:"):
             fp = key.split(":")[-1]
             r = self.reputation(fp)
