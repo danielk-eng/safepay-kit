@@ -46,7 +46,8 @@ class LLM:
             raise RuntimeError(f"{pc['key_env']} is not set")
         self.provider = pc["provider"]
         self.model = model or pc["model"]
-        self._client = OpenAI(base_url=base_url or pc["base_url"], api_key=key, timeout=timeout, max_retries=2)
+        self._client = OpenAI(base_url=base_url or pc["base_url"], api_key=key, timeout=timeout,
+                              max_retries=int(os.environ.get("LLM_MAX_RETRIES", "2")))   # backoff on 429/5xx/timeouts
 
     def __repr__(self) -> str:
         return f"LLM(provider={self.provider!r}, model={self.model!r})"

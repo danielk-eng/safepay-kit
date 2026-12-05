@@ -21,8 +21,8 @@ def test_mode_switch(monkeypatch):
     monkeypatch.setenv("SAFEPAY_REST_MODE", "live")
     assert rest_mode() == "manual"           # live without keys never pretends
     monkeypatch.setenv("YOOKASSA_SHOP_ID", "1")
-    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "zz-secret-zz")
-    assert rest_mode() == "live" and "zz-secret-zz" not in repr(rest_api()[1])
+    monkeypatch.setenv("YOOKASSA_SECRET_KEY", "test_zz-secret-zz")
+    assert rest_mode() == "live" and "test_zz-secret-zz" not in repr(rest_api()[1])
 
 
 def test_receipt_validation_rules():

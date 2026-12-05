@@ -84,6 +84,12 @@ class YooKassaREST:
         """Credentials are passed explicitly; only safepay.approvals reads them from the environment."""
         if not (shop_id and secret):
             raise RestError("shop id and secret key are required")
+        if transport is None:
+            # The MCP token (OAuth, for mcp.yookassa.ru) is NOT a REST secret key and is never used for REST.
+            import os
+            mcp_tok = os.environ.get("YOOKASSA_MCP_TOKEN")
+            if (mcp_tok and secret == mcp_tok) or not secret.startswith(("test_", "live_")):
+                raise RestError("REST needs the shop secret key (test_… / live_…); the MCP token is not accepted")
         self._http = httpx.Client(base_url=base, auth=(shop_id, secret), timeout=30, transport=transport)
 
     def __repr__(self) -> str:

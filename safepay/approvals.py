@@ -96,7 +96,10 @@ class RestExecutor:
 def rest_mode() -> str:
     """SAFEPAY_REST_MODE = live | mock | manual. Default: live with keys, otherwise mock."""
     mode = os.environ.get("SAFEPAY_REST_MODE", "").lower()
-    has_keys = bool(os.environ.get("YOOKASSA_SHOP_ID") and os.environ.get("YOOKASSA_SECRET_KEY"))
+    secret = os.environ.get("YOOKASSA_SECRET_KEY") or ""
+    has_keys = bool(os.environ.get("YOOKASSA_SHOP_ID") and secret
+                    and secret != os.environ.get("YOOKASSA_MCP_TOKEN")      # MCP token != REST key, never reused
+                    and secret.startswith(("test_", "live_")))
     if mode == "live" and not has_keys:
         return "manual"
     return mode if mode in ("live", "mock", "manual") else ("live" if has_keys else "mock")
