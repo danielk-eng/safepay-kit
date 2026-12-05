@@ -38,6 +38,9 @@
 | 11 | Подключение бизнеса без деплоя | `safepay/onboarding.py` | `test_onboarding.py` | в публичном демо только sandbox-бизнесы |
 | 12 | Расширенный eval | `eval/extended.py` | `test_eval_extended.py` | модели поведения клиентов и банков — допущения, указаны в `eval/metrics.json` |
 | 14 | Утренняя сводка владельцу | `safepay/briefing.py` | `test_briefing.py` | — |
+| 15 | MCP-сервер: prompts и role-scoped resources | `safepay/mcp_server.py` | `test_mcp_server.py` | — |
+| 16 | Уведомления владельцу + одобрение в одно касание (HMAC-ссылка на точный эффект) | `safepay/notify.py` | `test_notify.py`, `test_web.py` | мессенджер симулирован |
+| 17 | Проактивный агент: брошенные корзины, win-back, здоровье мандата | `safepay/proactive.py` | `test_proactive.py` | только сообщения и предложения, без денег |
 
 ## Исправления по ревью
 
