@@ -1,0 +1,87 @@
+"""Event gateway: YooKassa state changes -> signed internal events -> ledger.
+
+YooKassa webhooks cover only a few payment/refund events, are not signed, and
+there are no invoice events; the MCP is pull-only. So the gateway polls
+``get_invoice`` / ``get_payments``, turns every observed status change into an
+internal event signed with HMAC-SHA256, de-duplicates by (object_id, status)
+and only then applies it: checkout status, ledger entries, customer messages.
+
+A sandbox source (``simulate_paid``) exists because invoices in the YooKassa
+test shop can be created but not paid. Sandbox events are labelled
+``source=sandbox`` and go through exactly the same path.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import os
+from typing import Any
+
+from .mcp_client import MCPError, PaymentsBackend
+from .store import Store
+
+PAID = {"succeeded"}
+DEAD = {"canceled", "expired"}
+
+
+class EventGateway:
+    def __init__(self, store: Store, mcp: PaymentsBackend, secret: str | bytes | None = None):
+        self.store, self.mcp = store, mcp
+        secret = secret or os.environ.get("SAFEPAY_EVENT_KEY") or os.environ.get("SAFEPAY_OWNER_KEY") or os.urandom(32)
+        self._key = hashlib.sha256((secret if isinstance(secret, bytes) else secret.encode()) + b"|events").digest()
+        self.handlers: list = []
+
+    def __repr__(self) -> str:
+        return "EventGateway(***)"
+
+    def sign(self, body: dict) -> str:
+        return hmac.new(self._key, json.dumps(body, sort_keys=True, ensure_ascii=False).encode(),
+                        hashlib.sha256).hexdigest()
+
+    def verify(self, event: dict) -> bool:
+        body = json.loads(event["payload"]) if isinstance(event.get("payload"), str) else event["payload"]
+        return hmac.compare_digest(self.sign(body), event["sig"])
+
+    def emit(self, source: str, object_type: str, object_id: str, status: str, order_id: str | None,
+             data: dict[str, Any] | None = None) -> bool:
+        body = {"type": f"{object_type}.{status}", "object_id": object_id, "order_id": order_id,
+                "source": source, "data": data or {}}
+        fresh = self.store.add_event(source, object_type, object_id, status, order_id, body, self.sign(body))
+        if fresh:
+            for h in self.handlers:
+                h(body)
+        return fresh
+
+    # --- pollers ----------------------------------------------------------
+    def poll_invoice(self, order: dict) -> str | None:
+        if not order.get("invoice_id"):
+            return None
+        inv = self.mcp.call("get_invoice", {"id": order["invoice_id"]})
+        st = inv.get("status")
+        if st and st != "pending":
+            pd = inv.get("payment_details") or {}
+            pid = inv.get("payment_id") or (pd.get("id") if isinstance(pd, dict) else None)
+            self.emit("poll", "invoice", order["invoice_id"], st, order["order_id"], {"payment_id": pid})
+        return st
+
+    def poll_payments(self, since_iso: str) -> list[dict]:
+        items = self.mcp.call("get_payments", {"created_at_gte": since_iso, "limit": 100}).get("items", [])
+        for p in items:
+            order = None
+            if p.get("invoice_id"):
+                order = self.store.order_by_invoice(p["invoice_id"])
+            self.emit("poll", "payment", p["id"], p.get("status", "?"), order["order_id"] if order else None,
+                      {"amount": p.get("amount"), "description": p.get("description")})
+        return items
+
+    def simulate_paid(self, order: dict) -> bool:
+        """Sandbox only: the test shop cannot pay invoices."""
+        return self.emit("sandbox", "invoice", order["invoice_id"], "succeeded", order["order_id"],
+                         {"note": "sandbox: simulated payment.succeeded"})
+
+    def safe_poll(self, order: dict) -> str | None:
+        try:
+            return self.poll_invoice(order)
+        except MCPError:
+            return None
