@@ -86,7 +86,7 @@ def test_one_message_order_with_explicit_request_still_works(kit, env):
         calls["n"] += 1
         return first(messages, tools) if calls["n"] == 1 else step2(messages, tools)
     kit.llm.chat = chat
-    t = kit.chat("customer", "bob", "Хочу разовое занятие, выставляйте счёт")
+    t = kit.chat("customer", "bob", "Мне бы что-нибудь на один раз, выставляйте счёт")
     # the model only picked the items; code issued the invoice (same-message consent), no second model call
     assert env.store.orders(customer="bob")[-1]["status"] == "awaiting_payment" and calls["n"] == 1
     assert [c["tool"] for c in t.tool_calls] == ["create_checkout", "complete_checkout"] and t.tool_calls[1]["by"]

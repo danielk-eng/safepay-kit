@@ -393,27 +393,29 @@ class Kit:
         return reply, [call]
 
     def _code_order(self, actor: str, text: str) -> tuple[str, list[dict]] | None:
-        """A plain catalog order («хочу утренний абонемент на 3 занятия и пробное») → cart by code, no LLM call.
-        With «…и выставьте счёт» in the same message the buyer has consented to exactly this cart."""
+        """A plain catalog order or question → answered by code, no LLM call (see quick_order). With «…и выставьте
+        счёт» in the same message the buyer has consented to exactly this cart."""
         from .chat_consent import issue_intent
-        from .quick_order import cart_reply, parse
-        items = parse(text, self.c.cfg)
-        if not items:
+        from .quick_order import NOTES, cart_reply, catalog_reply, understand
+        u = understand(text, self.c.cfg)
+        if not u:
             return None
-        out = self.run_tool("customer", actor, "create_checkout", {"items": items})
+        if u.kind in ("catalog", "clarify"):
+            reply = catalog_reply(self.c.cfg, self.c._usage_skus(), u.asked)
+            return reply, [{"tool": "search_catalog", "args": {}, "ok": True, "status": None, "by": "code: каталог"}]
+        out = self.run_tool("customer", actor, "create_checkout", {"items": u.items})
         od = ((out.get("data") or out).get("order") or {}) if isinstance(out, dict) else {}
         if not out.get("ok", True) or od.get("status") != "ready_for_payment":
             return None
-        call = {"tool": "create_checkout", "args": {"items": items}, "ok": True, "status": od["status"],
+        call = {"tool": "create_checkout", "args": {"items": u.items}, "ok": True, "status": od["status"],
                 "by": "code: заказ из каталога"}
         self._turn_orders.setdefault(actor, set()).add(od["order_id"])
         if issue_intent(text):
-            o = self.c.store.get_order(od["order_id"])
-            done = self._issue(actor, o, "code: клиент попросил счёт")
+            done = self._issue(actor, self.c.store.get_order(od["order_id"]), "code: клиент попросил счёт")
             if done:
                 return done[0], [call, *done[1]]
         self._mark_shown(actor, self.c.store.get_order(od["order_id"]), self._turn_id[actor])
-        return cart_reply(od), [call]
+        return cart_reply(od, u.note if u.note in NOTES else ""), [call]
 
     def _customer_check_order_status(self, actor, order_id):
         self._own_order(actor, order_id)
