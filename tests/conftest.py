@@ -27,3 +27,14 @@ def env(cfg):
     store.save_mandate(mandate)
     return type("Env", (), {"cfg": cfg, "mcp": mcp, "store": store, "signer": signer, "com": com,
                             "mandate": mandate})
+
+
+@pytest.fixture(autouse=True)
+def _reset_ip_rate_limit():
+    """Every test starts with an empty in-memory per-IP limiter (tests share one TestClient IP)."""
+    try:
+        from safepay import web
+        web._hits.clear()
+    except Exception:
+        pass
+    yield

@@ -663,14 +663,18 @@ def dunning_explain(merchant: str):
 def mcp_server_card(merchant: str):
     """What any MCP client sees at /mcp/{merchant}: tools per role with annotations (read-only view)."""
     from .agent import ROLE_TOOLS, TOOL_ANNOTATIONS
-    from .mcp_server import tool_list
-    kit(merchant)
+    from .mcp_server import PROMPTS, resource_list, tool_list
+    k = kit(merchant)
     hidden = sorted(k for k, v in TOOL_ANNOTATIONS.items() if v.get("human_only") or v.get("destructiveHint"))
     return {"endpoint": f"/mcp/{merchant}", "transport": "Streamable HTTP, JSON-RPC 2.0",
             "auth": {"customer": "без токена (анонимная сессия)", "owner": "Authorization: Bearer <токен из SAFEPAY_MCP_TOKENS>"},
             "roles": {r: [{"name": t["name"], "annotations": t["annotations"], "description": t["description"][:120]}
                           for t in tool_list(r)] for r in ("customer", "owner")},
             "human_only": hidden,   # exist only as owner clicks in the approval gateway, never as tools
+            "prompts": {r: [{"name": p["name"], "description": p["description"],
+                             "arguments": [a["name"] for a in p["arguments"]]}
+                            for p in PROMPTS.values() if r in p["roles"]] for r in ("customer", "owner")},
+            "resources": {r: [x["uri"] for x in resource_list(k, r)] for r in ("customer", "owner")},
             "upstream": "MCP ЮKassa (mcp.yookassa.ru) — вызывается только кодом runtime, не напрямую клиентом"}
 
 

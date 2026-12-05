@@ -213,8 +213,20 @@ async function loadMcp(){
   const c = await api(`/api/${M.id}/mcp-server`);
   const row = t => `<tr><td class="mono">${esc(t.name)}</td><td>${t.annotations.readOnlyHint ? 'readOnly' : ''}${t.annotations.idempotentHint ? ' idempotent' : ''}${t.annotations.destructiveHint === false ? ' non-destructive' : ''}</td><td class="mute">${esc(t.description)}</td></tr>`;
   $('#mcpcard').innerHTML = `<p style="margin-top:0">Любой MCP-клиент подключается к бизнесу: <span class="mono">POST ${esc(location.origin + c.endpoint)}</span> · ${esc(c.transport)}. Роль задаёт токен: customer — ${esc(c.auth.customer)}; owner — ${esc(c.auth.owner)}.</p>
+    <div class="row" style="margin:6px 0"><button class="ghost" id="mcp_try">Вызвать как MCP-клиент: initialize → tools/list → prompts/list</button></div><pre id="mcp_out" class="mono" style="max-height:200px;overflow:auto;font-size:11px"></pre>
     <p class="mute">${esc(c.upstream)}. Только человеку (в MCP не выдаются): <span class="mono">${esc(c.human_only.join(', ') || '—')}</span>.</p>` +
-    ['customer','owner'].map(r => `<h3 style="font-size:13px">${r}: ${c.roles[r].length} инструментов</h3><table><tr><th>tools/list</th><th>аннотации</th><th>описание</th></tr>${c.roles[r].map(row).join('')}</table>`).join('');
+    ['customer','owner'].map(r => `<h3 style="font-size:13px">${r}: ${c.roles[r].length} инструментов · ${c.prompts[r].length} prompts · ${c.resources[r].length} resources</h3>
+      <div class="mono" style="font-size:11px">prompts: ${c.prompts[r].map(p => esc(p.name + '(' + p.arguments.join(', ') + ')')).join(' · ')}<br>resources: ${c.resources[r].map(esc).join(' · ')}</div><table><tr><th>tools/list</th><th>аннотации</th><th>описание</th></tr>${c.roles[r].map(row).join('')}</table>`).join('');
+  $('#mcp_try').onclick = mcpTry;
+}
+async function mcpTry(){
+  const ep = `/mcp/${M.id}`, out = [];
+  for (const [i, method] of [[1,'initialize'],[2,'tools/list'],[3,'prompts/list'],[4,'resources/list']].map(x => x)) {
+    const r = await fetch(ep, {method:'POST', headers:{'content-type':'application/json', accept:'application/json, text/event-stream'}, body: JSON.stringify({jsonrpc:'2.0', id:i, method, params:{}})});
+    const j = await r.json(); const res = j.result || j.error;
+    out.push(`→ ${method}\n← ` + (method === 'tools/list' ? res.tools.map(t => t.name).join(', ') : method === 'prompts/list' ? res.prompts.map(p => p.name).join(', ') : method === 'resources/list' ? res.resources.map(x => x.uri).join(', ') : JSON.stringify(res).slice(0, 220)));
+  }
+  $('#mcp_out').textContent = out.join('\n') + '\n(без токена — роль customer; owner видит больше)';
 }
 async function loadBrief(refresh, llm){
   $('#brief').textContent = '…';

@@ -50,3 +50,24 @@ def test_resources_and_notifications():
     assert c.post("/mcp/yoga_studio", json={"jsonrpc": "2.0", "method": "notifications/initialized"}).status_code == 202
     res = rpc("resources/read", {"uri": "safepay://lotus-yoga/policy"}).json()["result"]
     assert "Абонемент" in res["contents"][0]["text"]
+
+
+def test_prompts_and_role_scoped_resources():
+    init = rpc("initialize", {}).json()["result"]
+    assert "prompts" in init["capabilities"]
+    cust = {p["name"] for p in rpc("prompts/list").json()["result"]["prompts"]}
+    own = {p["name"] for p in rpc("prompts/list", tok="owner-tok").json()["result"]["prompts"]}
+    assert cust == {"buy_assistant"} and {"morning_review", "refund_review", "dispute_prep"} <= own
+    assert "error" in rpc("prompts/get", {"name": "morning_review"}).json()              # customer can't
+    m = rpc("prompts/get", {"name": "morning_review"}, tok="owner-tok").json()["result"]["messages"]
+    assert "За сутки" in m[0]["content"]["text"]
+    assert "error" in rpc("prompts/get", {"name": "refund_review"}, tok="owner-tok").json()  # missing order_id
+    cu = {r["uri"].split("/")[-1] for r in rpc("resources/list").json()["result"]["resources"]}
+    ow = {r["uri"].split("/")[-1] for r in rpc("resources/list", tok="owner-tok").json()["result"]["resources"]}
+    assert "unpaid" not in cu and {"mandate", "unpaid", "approvals", "briefing"} <= ow
+    base = "safepay://lotus-yoga/"
+    assert "error" in rpc("resources/read", {"uri": base + "unpaid"}).json()
+    r = rpc("resources/read", {"uri": base + "mandate"}, tok="owner-tok").json()["result"]["contents"][0]
+    assert '"budget"' in r["text"]
+    t = rpc("resources/templates/list").json()["result"]["resourceTemplates"]
+    assert t[0]["uriTemplate"].endswith("/orders/{order_id}")
