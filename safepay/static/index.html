@@ -162,7 +162,7 @@ async function api(path, opts={}) {
 function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
 function qrFor(s){ const u = (String(s||'').match(/https:\/\/(?:[\w-]+\.)*(?:yookassa|yoomoney)\.ru\/[^\s)]+/) || [])[0];
   return u ? `<div class="qr"><img alt="QR оплаты" width="132" height="132" src="/api/${M.id}/qr.svg?url=${encodeURIComponent(u)}" onerror="this.parentNode.remove()"><span class="mute" style="font-size:11px">тот же счёт QR-кодом — оплатить с телефона</span></div>` : ''; }
-function linkify(s){ return esc(s).replace(/(https:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
+function linkify(s){ return esc(s).replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(https:\/\/[^\s)<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
 function saveChat(){ try { if (M) localStorage['chat_'+M.id] = $('#chat').innerHTML.slice(-60000); } catch(e) {} }
 function add(cls, html){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').appendChild(d); $('#chat').scrollTop=1e9; saveChat(); return d; }
 async function loadMerchants(){
@@ -178,7 +178,7 @@ function setMerchant(id){
   $('#chat').innerHTML = localStorage['chat_'+id] || ''; window._booted = false; seenOutbox = new Set();
   if (!$('#chat').innerHTML) add('sys', 'Каталог: ' + M.catalog.map(i => `${i.title} — ${i.price.value} ₽`).join(' · '));
   $('#chat').scrollTop = 1e9;
-  $('#src').textContent = M.source ? 'Каталог, цены и правила построены по открытым данным реального бизнеса: ' + M.source + '. Это не наш пилот.' : '';
+  $('#src').textContent = M.source ? 'Источник: ' + M.source + '. Демо-бизнес, не наш пилот.' : '';
   $('#chips').innerHTML = (CHIPS[id]||[]).map(t => `<button class="ghost">${esc(t)}</button>`).join('');
   [...$('#chips').children].forEach(b => b.onclick = () => { $('#text').value = b.textContent; send(); });
   refresh(); loadBrief(false);
