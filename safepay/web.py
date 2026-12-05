@@ -165,6 +165,8 @@ def state(merchant: str):
             "subscriptions": k.billing.all()[-20:], "billing": k.billing.stats(),
             "risk": __import__("safepay.agent", fromlist=["risk_state"]).risk_state(k.c),
             "disputes": k.disputes.all()[-10:],
+            "marketplace": {"sellers": list(k.payouts.balances().values()), "payouts": k.payouts.history()[-10:]}
+            if k.payouts.enabled else None,
             "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
             "storage": s.db.kind + (" (fallback: postgres unavailable)" if s.db.kind != "postgres" and
                                     os.environ.get("DATABASE_URL") else ""),
@@ -316,6 +318,25 @@ async def analytics_ask(merchant: str, req: Request):
     b = await req.json()
     _owner(req, b)
     return kit(merchant).analyst.ask(str(b.get("question", "")))
+
+
+# --- marketplace payouts (#9) ------------------------------------------------------
+@app.get("/api/{merchant}/payouts")
+def payouts_state(merchant: str):
+    k = kit(merchant)
+    if not k.payouts.enabled:
+        raise HTTPException(404, "not a marketplace")
+    return {"sellers": list(k.payouts.balances().values()), "payouts": k.payouts.history()}
+
+
+@app.post("/api/{merchant}/payouts")
+async def payouts_propose(merchant: str, req: Request):
+    b = await req.json()
+    owner = _owner(req, b)
+    k = kit(merchant)
+    if not k.payouts.enabled:
+        raise HTTPException(404, "not a marketplace")
+    return k.payouts.propose(str(b.get("seller", "")), b.get("amount"), requested_by=owner)
 
 
 # --- disputes (#7) ---------------------------------------------------------------

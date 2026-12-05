@@ -119,7 +119,7 @@ def test_agent_tools_are_never_destructive_and_money_out_is_human_only():
     m = tool_manifest()
     for role in ("customer", "owner"):
         assert all(not t.get("destructiveHint") for t in m[role])
-    assert {t["name"] for t in m["human_only"]} == {"approve_refund", "approve_cancel", "approve_capture"}
+    assert {t["name"] for t in m["human_only"]} == {"approve_refund", "approve_cancel", "approve_capture", "approve_payout"}
     assert all(name in TOOL_ANNOTATIONS for role in ("customer", "owner") for name in [t["name"] for t in m[role]])
 
 

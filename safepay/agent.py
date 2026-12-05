@@ -86,6 +86,9 @@ OWNER_TOOLS = [
     _fn("ask_analytics", "Вопрос по данным магазина (выручка, конверсия, топ товаров, возвраты, долги, напоминания, "
         "клиенты, подписки, риск). Считается по проверенным шаблонам, без SQL от модели.",
         {"question": {"type": "string"}}, ["question"]),
+    _fn("seller_balances", "Маркетплейс: балансы продавцов (заработано, комиссия, резерв, доступно к выплате)", {}),
+    _fn("propose_payout", "Предложить выплату продавцу (деньги уходят только после решения владельца)",
+        {"seller": {"type": "string"}, "amount": {"type": "string"}}, ["seller"]),
     _fn("run_billing", "Провести списания по подпискам, срок которых наступил (в рамках recurring-мандатов)", {}),
     _fn("propose_refund", "Предложить возврат по заказу. Деньги не двигаются: создаётся карточка для решения "
         "владельца в approval gateway.", {"order_id": {"type": "string"}, "reason": {"type": "string"},
@@ -115,6 +118,9 @@ TOOL_ANNOTATIONS: dict[str, dict] = {
     "run_billing": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
                     "guard": "recurring mandate per charge"},
     "risk_overview": {"readOnlyHint": True},
+    "seller_balances": {"readOnlyHint": True},
+    "propose_payout": {"readOnlyHint": False, "destructiveHint": False, "guard": "proposal only"},
+    "approve_payout": {"destructiveHint": True, "human_only": True},
     "ask_analytics": {"readOnlyHint": True, "guard": "vetted query templates only"},
     "open_dispute": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     "prepare_dispute_response": {"readOnlyHint": False, "destructiveHint": False, "guard": "no money movement"},
@@ -200,6 +206,8 @@ class Kit:
         from .disputes import DisputeDesk
         self.disputes = DisputeDesk(commerce, llm, self.billing)
         from .analytics import Analytics, AnalyticsAgent
+        from .payouts import PayoutDesk
+        self.payouts = PayoutDesk(commerce)
         self.analytics = Analytics(commerce, self.billing)
         self.analyst = AnalyticsAgent(self.analytics, llm)
         self._default_mandate = default_mandate_id or (lambda: None)
@@ -282,6 +290,16 @@ class Kit:
     def _owner_ask_analytics(self, actor, question):
         r = self.analyst.ask(question)
         return {"ok": True, "query": r["query"], "params": r["params"], "answer": r["answer"], "result": r["result"]}
+
+    def _owner_seller_balances(self, actor):
+        if not self.payouts.enabled:
+            return {"ok": False, "error": "магазин не маркетплейс: продавцы не настроены"}
+        return {"ok": True, "sellers": list(self.payouts.balances().values()), "payouts": self.payouts.history()[-10:]}
+
+    def _owner_propose_payout(self, actor, seller, amount=None):
+        if not self.payouts.enabled:
+            return {"ok": False, "error": "магазин не маркетплейс"}
+        return self.payouts.propose(seller, amount, requested_by=f"agent:{actor}")
 
     def _owner_run_billing(self, actor):
         return {"ok": True, **self.billing.tick()}

@@ -24,7 +24,7 @@ import httpx
 
 from .commerce import CheckoutError, Commerce, Result
 
-MONEY_OUT = {"refund", "capture", "cancel"}
+MONEY_OUT = {"refund", "capture", "cancel", "payout"}
 
 
 class Executor(Protocol):
@@ -201,6 +201,14 @@ class ApprovalGateway:
             return Result(False, "invalid", "заявка уже обработана")
         self.c.store.audit(owner, f"{ap['kind']}.{'approved' if approve else 'rejected'}",
                            {"approval_id": approval_id})
+        if ap["kind"] == "payout":
+            if not approve:
+                return Result(True, "rejected", "выплата отклонена владельцем")
+            from .payouts import PayoutDesk
+            rec = PayoutDesk(self.c).execute(ap, owner)
+            self.c.store.set_approval(approval_id, rec["status"], owner)
+            return Result(rec["status"] != "failed", rec["status"], "выплата исполнена" if rec["status"] != "failed"
+                          else f"выплата не прошла: {rec.get('error')}", rec)
         order = self.c.store.get_order(ap["order_id"])
         if ap["kind"] == "checkout":
             if not approve:
