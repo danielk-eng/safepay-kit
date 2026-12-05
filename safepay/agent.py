@@ -83,6 +83,9 @@ OWNER_TOOLS = [
                                           "note": {"type": "string"}}, ["order_id", "reason"]),
     _fn("prepare_dispute_response", "Собрать пакет доказательств по спору и черновик ответа банку",
         {"dispute_id": {"type": "string"}}, ["dispute_id"]),
+    _fn("ask_analytics", "Вопрос по данным магазина (выручка, конверсия, топ товаров, возвраты, долги, напоминания, "
+        "клиенты, подписки, риск). Считается по проверенным шаблонам, без SQL от модели.",
+        {"question": {"type": "string"}}, ["question"]),
     _fn("run_billing", "Провести списания по подпискам, срок которых наступил (в рамках recurring-мандатов)", {}),
     _fn("propose_refund", "Предложить возврат по заказу. Деньги не двигаются: создаётся карточка для решения "
         "владельца в approval gateway.", {"order_id": {"type": "string"}, "reason": {"type": "string"},
@@ -112,6 +115,7 @@ TOOL_ANNOTATIONS: dict[str, dict] = {
     "run_billing": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
                     "guard": "recurring mandate per charge"},
     "risk_overview": {"readOnlyHint": True},
+    "ask_analytics": {"readOnlyHint": True, "guard": "vetted query templates only"},
     "open_dispute": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     "prepare_dispute_response": {"readOnlyHint": False, "destructiveHint": False, "guard": "no money movement"},
     "explain_risk": {"readOnlyHint": True},
@@ -195,6 +199,9 @@ class Kit:
         commerce.risk.llm = llm
         from .disputes import DisputeDesk
         self.disputes = DisputeDesk(commerce, llm, self.billing)
+        from .analytics import Analytics, AnalyticsAgent
+        self.analytics = Analytics(commerce, self.billing)
+        self.analyst = AnalyticsAgent(self.analytics, llm)
         self._default_mandate = default_mandate_id or (lambda: None)
         self.sessions: dict[str, list[dict]] = {}
 
@@ -271,6 +278,10 @@ class Kit:
         except ValueError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True, **{k: r[k] for k in ("header", "letter", "position", "completeness", "missing")}}
+
+    def _owner_ask_analytics(self, actor, question):
+        r = self.analyst.ask(question)
+        return {"ok": True, "query": r["query"], "params": r["params"], "answer": r["answer"], "result": r["result"]}
 
     def _owner_run_billing(self, actor):
         return {"ok": True, **self.billing.tick()}

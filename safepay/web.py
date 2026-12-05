@@ -295,6 +295,29 @@ async def acp_cancel(merchant: str, session_id: str, req: Request):
     return await _acp(req, merchant, lambda s, a, b: s.cancel(a, session_id))
 
 
+# --- analytics (#8) -------------------------------------------------------------
+@app.get("/api/{merchant}/analytics")
+def analytics_catalog(merchant: str):
+    from .analytics import Analytics
+    return {"templates": {n: {"description": d[0], "params": list(d[1])} for n, d in Analytics.TEMPLATES.items()}}
+
+
+@app.get("/api/{merchant}/analytics/{name}")
+def analytics_run(merchant: str, name: str, req: Request):
+    try:
+        return kit(merchant).analytics.run(name, dict(req.query_params))
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@app.post("/api/{merchant}/analytics/ask")
+async def analytics_ask(merchant: str, req: Request):
+    _rate_limit(req)
+    b = await req.json()
+    _owner(req, b)
+    return kit(merchant).analyst.ask(str(b.get("question", "")))
+
+
 # --- disputes (#7) ---------------------------------------------------------------
 @app.get("/api/{merchant}/disputes")
 def disputes_list(merchant: str):
