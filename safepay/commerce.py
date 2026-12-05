@@ -31,14 +31,15 @@ TRANSITIONS: dict[str, set[str]] = {
     "pending_approval": {"ready_for_payment", "complete_in_progress", "canceled"},
     "complete_in_progress": {"awaiting_payment", "unknown", "canceled"},
     "unknown": {"awaiting_payment", "ready_for_payment", "canceled"},
-    "awaiting_payment": {"completed", "expired", "canceled"},
+    "awaiting_payment": {"completed", "expired", "canceled", "authorized"},
+    "authorized": {"completed", "canceled"},
     "completed": {"refunded", "partially_refunded"},
     "partially_refunded": {"refunded", "partially_refunded"},
     "expired": set(),
     "canceled": set(),
     "refunded": set(),
 }
-ISSUED = {"awaiting_payment", "completed", "expired", "refunded", "partially_refunded"}
+ISSUED = {"awaiting_payment", "authorized", "completed", "expired", "refunded", "partially_refunded"}
 
 
 class CheckoutError(ValueError):
@@ -151,8 +152,13 @@ class Commerce:
 
     # --- complete -------------------------------------------------------
     def complete_checkout(self, order_id: str, mandate_id: str | None = None, *, owner_approved: bool = False,
-                          attempt: int = 0) -> Result:
-        """Issue exactly one YooKassa invoice for this checkout (via MCP create_invoice)."""
+                          attempt: int = 0, flow: str | None = None, customer_email: str | None = None,
+                          capture: bool = True) -> Result:
+        """Issue exactly one YooKassa payment object for this checkout.
+
+        flow="invoice": MCP create_invoice (default, works in the test shop).
+        flow="rest_payment": REST create_payment with a 54-FZ receipt built from the cart
+        (hold when capture=False). Same mandate checks, intent store, ledger and events."""
         order = self._get(order_id)
         if order["status"] in ISSUED:
             return Result(True, order["status"], "счёт уже выставлен, повторно не создаю",
@@ -185,6 +191,9 @@ class Commerce:
             if not check_cart_mandate(self.signer, cm, order).ok:
                 raise CheckoutError("cart-мандат не прошёл проверку")
             self.store.save_mandate(cm)
+        flow = flow or order.get("flow") or self.cfg.payment_flow
+        if flow == "rest_payment":
+            return self._issue_rest_payment(order, mandate_id, cm, owner_approved, attempt, customer_email, capture)
         order = self._move(order, "complete_in_progress")
         expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=self.cfg.invoice_ttl_hours)
         args: dict[str, Any] = {
@@ -220,6 +229,57 @@ class Commerce:
         self.events.emit("local", "invoice", inv["id"], "pending", order_id, {"url": order["url"]})
         return Result(True, "awaiting_payment", "счёт выставлен", {"order": self._public(order), "url": order["url"]})
 
+    def _issue_rest_payment(self, order: dict, mandate_id, cm, owner_approved: bool, attempt: int,
+                            email: str | None, capture: bool) -> Result:
+        from .approvals import rest_api
+        from .rest import RestError, build_receipt, validate_receipt
+        order_id = order["order_id"]
+        mode, api = rest_api(self.store)
+        if api is None:
+            return Result(False, "denied", "REST API ЮKassa не настроен (нужен секретный ключ или SAFEPAY_REST_MODE=mock)")
+        rc = self.cfg.section("receipts")
+        email = email or (order.get("extra") or {}).get("email") or rc.get("default_email")
+        try:
+            receipt = build_receipt(order, customer_email=email, vat_code=int(rc.get("vat_code", 1)),
+                                    payment_subject=rc.get("payment_subject", "service"))
+        except ValueError as e:
+            return Result(False, "needs_input", str(e), {"order": self._public(order)})
+        errs = validate_receipt(receipt, order["amount"])
+        if errs:
+            return Result(False, "denied", "чек 54-ФЗ не прошёл проверку: " + "; ".join(errs))
+        order = self._move(order, "complete_in_progress", flow="rest_payment")
+
+        def call(op, args):
+            try:
+                return api.create_payment(order, receipt=receipt, capture=capture,
+                                          save_method=bool(args.get("save_method")))
+            except RestError as e:
+                raise MCPError(str(e), transient=False) from e
+            except Exception as e:  # network timeout: outcome unknown
+                raise MCPError(str(e), transient=True) from e
+
+        args = {"amount": order["amount"], "capture": capture, "receipt_items": len(receipt["items"]),
+                "save_method": bool((order.get("extra") or {}).get("save_method"))}
+        out = self.intents.run(order, "rest.create_payment", args, call, attempt=attempt)
+        if out.state == "unknown":
+            self._move(order, "unknown")
+            return Result(False, "unknown", "REST не ответил вовремя; повтор заблокирован до сверки")
+        if out.state != "done" and out.state != "replayed":
+            self._move(order, "canceled")
+            self.store.audit("rest", "create_payment.failed", {"order_id": order_id, "error": out.error})
+            return Result(False, "canceled", f"ЮKassa отклонила платёж: {out.error}")
+        p = out.result or {}
+        url = (p.get("confirmation") or {}).get("confirmation_url")
+        order = self._move(order, "awaiting_payment", invoice_id=p["id"], payment_id=p["id"], url=url)
+        self.store.post(order_id, "reserve", order["amount"], mandate_id, ref=p["id"])
+        self.store.audit("rest", "create_payment.ok", {"order_id": order_id, "payment_id": p["id"], "mode": mode,
+                                                       "receipt": True, "capture": capture,
+                                                       "cart_mandate": cm["id"] if cm else None,
+                                                       "owner_approved": owner_approved})
+        self.events.emit("local", "payment", p["id"], "pending", order_id, {"url": url, "rest_mode": mode})
+        return Result(True, "awaiting_payment", f"платёж с чеком 54-ФЗ создан (REST {mode})",
+                      {"order": self._public(order), "url": url, "rest_mode": mode})
+
     def resolve_unknown(self, order_id: str, invoice_id: str | None, actor: str = "owner") -> Result:
         """Owner checked the YooKassa dashboard after a timeout: bind the found invoice or retry once."""
         order = self._get(order_id)
@@ -242,7 +302,7 @@ class Commerce:
     # --- status via event gateway -----------------------------------------
     def refresh_status(self, order_id: str) -> Result:
         order = self._get(order_id)
-        if order["status"] == "awaiting_payment":
+        if order["status"] in ("awaiting_payment", "authorized"):
             self.events.poll_invoice(order)
             order = self._get(order_id)
         return Result(True, order["status"], f"статус: {order['status']}", {"order": self._public(order)})
@@ -252,10 +312,32 @@ class Commerce:
         kind, _, status = ev["type"].partition(".")
         if not order_id or kind not in ("invoice", "payment"):
             return
-        if kind == "payment" and status not in PAID:
-            return  # a canceled payment attempt does not close the invoice: the customer may retry
         order = self.store.get_order(order_id)
-        if not order or order["status"] != "awaiting_payment":
+        if not order:
+            return
+        rest = order.get("flow") == "rest_payment"
+        if kind == "payment" and status not in PAID and not rest:
+            return  # a canceled payment attempt does not close the invoice: the customer may retry
+        if rest and kind == "payment":
+            data = ev.get("data") or {}
+            if data.get("payment_method_id"):
+                extra = dict(order.get("extra") or {})
+                extra["payment_method_id"] = data["payment_method_id"]
+                order = self.store.update_order(order_id, extra=extra)
+            if status == "waiting_for_capture" and order["status"] == "awaiting_payment":
+                self._move(order, "authorized")
+                self.store.audit("events", "payment.authorized", {"order_id": order_id})
+                return
+            if status == "canceled" and order["status"] in ("awaiting_payment", "authorized"):
+                order = self._move(order, "canceled")
+                self._release(order, "payment.canceled")
+                return
+            if status in PAID and order["status"] == "authorized":
+                order = self._move(order, "completed")
+                self.store.post(order_id, "capture", order["amount"], order.get("mandate_id"), ref=order["invoice_id"])
+                self.store.audit("events", "payment.captured", {"order_id": order_id})
+                return
+        if order["status"] != "awaiting_payment":
             return
         if status in PAID:
             pid = (ev.get("data") or {}).get("payment_id") or (ev["object_id"] if kind == "payment" else None)
@@ -294,7 +376,7 @@ class Commerce:
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         return sum((Decimal(o["amount"]) for o in self.store.orders()
                     if o["created_at"].startswith(today)
-                    and o["status"] in ("awaiting_payment", "completed", "complete_in_progress", "unknown")),
+                    and o["status"] in ("awaiting_payment", "authorized", "completed", "complete_in_progress", "unknown")),
                    Decimal(0))
 
     def _get(self, order_id: str) -> dict:

@@ -68,25 +68,64 @@ class RestExecutor:
         ok = d.get("status") in ("succeeded", "pending", "canceled", "waiting_for_capture")
         return {"status": "executed" if ok else "failed", "yookassa_id": d.get("id"), "yookassa_status": d.get("status")}
 
+    mock = None  # FakeYooKassaREST when SAFEPAY_REST_MODE=mock
+
+    def _payment_id(self, order: dict) -> str | None:
+        pid = order.get("payment_id")
+        if self.mock is not None:
+            # The emulator never saw payments made through MCP invoices (or sandbox events):
+            # register them once so refunds/captures behave like the real API would.
+            pid = pid or f"sandbox-{order.get('invoice_id') or order['order_id']}"
+            self.mock.adopt(pid, order["amount"], order["currency"], order["order_id"])
+        return pid
+
     def refund(self, order: dict, amount: str, key: str) -> dict:
-        if not order.get("payment_id"):
+        pid = self._payment_id(order)
+        if not pid:
             return {"status": "failed", "error": "у заказа нет payment_id"}
-        return self._wrap(lambda: self.api.refund(order["payment_id"], {"value": amount, "currency": order["currency"]}, key))
+        return self._wrap(lambda: self.api.refund(pid, {"value": amount, "currency": order["currency"]}, key))
 
     def capture(self, order: dict, amount: str, key: str) -> dict:
-        return self._wrap(lambda: self.api.capture(order["payment_id"], {"value": amount, "currency": order["currency"]}))
+        pid = order.get("payment_id")
+        return self._wrap(lambda: self.api.capture(pid, {"value": amount, "currency": order["currency"]}))
 
     def cancel(self, order: dict, key: str) -> dict:
-        return self._wrap(lambda: self.api.cancel(order["payment_id"]))
+        return self._wrap(lambda: self.api.cancel(order.get("payment_id")))
 
 
-def executor_from_env() -> Executor:
-    """The single place that reads the REST secret."""
-    shop, secret = os.environ.get("YOOKASSA_SHOP_ID"), os.environ.get("YOOKASSA_SECRET_KEY")
-    if shop and secret:
-        from .rest import YooKassaREST
-        return RestExecutor(YooKassaREST(shop, secret))
-    return ManualExecutor()
+def rest_mode() -> str:
+    """SAFEPAY_REST_MODE = live | mock | manual. Default: live with keys, otherwise mock."""
+    mode = os.environ.get("SAFEPAY_REST_MODE", "").lower()
+    has_keys = bool(os.environ.get("YOOKASSA_SHOP_ID") and os.environ.get("YOOKASSA_SECRET_KEY"))
+    if mode == "live" and not has_keys:
+        return "manual"
+    return mode if mode in ("live", "mock", "manual") else ("live" if has_keys else "mock")
+
+
+def rest_api(store=None):
+    """The single place that reads the REST secret. Returns (mode, YooKassaREST | None)."""
+    from .rest import YooKassaREST
+    mode = rest_mode()
+    if mode == "live":
+        return mode, YooKassaREST(os.environ["YOOKASSA_SHOP_ID"], os.environ["YOOKASSA_SECRET_KEY"])
+    if mode == "mock" and store is not None:
+        from .rest_mock import FakeYooKassaREST
+        t = FakeYooKassaREST(store)
+        api = YooKassaREST("mock-shop", "mock-secret", base="https://api.yookassa.ru/v3", transport=t)
+        api.mock_transport = t
+        return mode, api
+    return "manual", None
+
+
+def executor_from_env(store=None) -> Executor:
+    mode, api = rest_api(store)
+    if api is None:
+        return ManualExecutor()
+    ex = RestExecutor(api)
+    ex.name = f"rest-{mode}"
+    if mode == "mock":
+        ex.mock = api.mock_transport
+    return ex
 
 
 class RemoteExecutor:
@@ -116,15 +155,15 @@ class RemoteExecutor:
         return self._call("cancel", {"order": order, "key": key})
 
 
-def default_executor() -> Executor:
+def default_executor(store=None) -> Executor:
     url, token = os.environ.get("SAFEPAY_APPROVAL_URL"), os.environ.get("SAFEPAY_APPROVAL_TOKEN")
-    return RemoteExecutor(url, token) if url and token else executor_from_env()
+    return RemoteExecutor(url, token) if url and token else executor_from_env(store)
 
 
 class ApprovalGateway:
     def __init__(self, commerce: Commerce, executor: Executor | None = None):
         self.c = commerce
-        self.executor = executor or default_executor()
+        self.executor = executor or default_executor(commerce.store)
 
     def propose(self, kind: str, order_id: str, amount: str, reason: str, recommendation: str = "approve",
                 rationale: str = "", requested_by: str = "agent") -> dict:
@@ -191,8 +230,12 @@ class ApprovalGateway:
                                   + (" Деньги придут в течение нескольких дней." if res["status"] == "executed" else ""))
         elif ap["kind"] == "capture":
             res = self.executor.capture(order, amount or ap["amount"], key)
+            if res["status"] == "executed":
+                self.c.refresh_status(order["order_id"])
         else:
             res = self.executor.cancel(order, key)
+            if res["status"] == "executed":
+                self.c.refresh_status(order["order_id"])
         self.c.store.set_approval(approval_id, res["status"], owner)
         self.c.store.audit("gateway", f"{ap['kind']}.executed", {"approval_id": approval_id,
                                                                  "executor": self.executor.name, **res})

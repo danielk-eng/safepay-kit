@@ -54,7 +54,26 @@ class EventGateway:
         return fresh
 
     # --- pollers ----------------------------------------------------------
+    def poll_rest_payment(self, order: dict) -> str | None:
+        """Orders paid via REST create_payment: live -> MCP get_payment (MCP sees REST payments),
+        mock -> the REST emulator."""
+        from .approvals import rest_api
+        mode, api = rest_api(self.store)
+        if mode == "mock" and api is not None:
+            p = api.get_payment(order["payment_id"] or order["invoice_id"])
+        else:
+            p = self.mcp.call("get_payment", {"id": order["payment_id"] or order["invoice_id"]})
+        st = p.get("status")
+        if st and st != "pending":
+            self.emit("poll", "payment", p["id"], st, order["order_id"],
+                      {"payment_id": p["id"], "amount": p.get("amount"),
+                       "payment_method_id": (p.get("payment_method") or {}).get("id") if
+                       (p.get("payment_method") or {}).get("saved") else None})
+        return st
+
     def poll_invoice(self, order: dict) -> str | None:
+        if order.get("flow") == "rest_payment":
+            return self.poll_rest_payment(order)
         if not order.get("invoice_id"):
             return None
         inv = self.mcp.call("get_invoice", {"id": order["invoice_id"]})
@@ -119,7 +138,14 @@ class EventGateway:
         return {"accepted": False, "reason": f"unsupported event {event[:40]}"}
 
     def simulate_paid(self, order: dict) -> bool:
-        """Sandbox only: the test shop cannot pay invoices."""
+        """Sandbox only: the test shop cannot pay invoices. REST-mock payments are confirmed in the
+        emulator and then polled like real ones."""
+        if order.get("flow") == "rest_payment":
+            from .approvals import rest_api
+            mode, api = rest_api(self.store)
+            if mode == "mock" and api is not None:
+                api.mock_transport.confirm(order["payment_id"])
+                return self.poll_rest_payment(order) is not None
         return self.emit("sandbox", "invoice", order["invoice_id"], "succeeded", order["order_id"],
                          {"note": "sandbox: simulated payment.succeeded"})
 

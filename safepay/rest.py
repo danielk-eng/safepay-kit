@@ -21,6 +21,44 @@ class RestError(RuntimeError):
     pass
 
 
+VAT_CODES = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}
+PAYMENT_SUBJECTS = {"commodity", "excise", "job", "service", "gambling_bet", "gambling_prize", "lottery",
+                    "lottery_prize", "intellectual_activity", "payment", "agent_commission", "composite",
+                    "another", "property_right", "non-operating_gain", "insurance_premium", "sales_tax",
+                    "resort_fee"}
+PAYMENT_MODES = {"full_prepayment", "partial_prepayment", "advance", "full_payment", "partial_payment",
+                 "credit", "credit_payment"}
+
+
+def validate_receipt(receipt: dict, amount: str) -> list[str]:
+    """54-FZ receipt checks done before any REST call (the same rules YooKassa applies)."""
+    from decimal import Decimal
+    errs: list[str] = []
+    cust = receipt.get("customer") or {}
+    if not (cust.get("email") or cust.get("phone")):
+        errs.append("customer.email или customer.phone обязателен")
+    items = receipt.get("items") or []
+    if not items or len(items) > 100:
+        errs.append("в чеке должно быть от 1 до 100 позиций")
+    total = Decimal(0)
+    for n, i in enumerate(items, 1):
+        if not i.get("description") or len(i["description"]) > 128:
+            errs.append(f"позиция {n}: description 1–128 символов")
+        if i.get("vat_code") not in VAT_CODES:
+            errs.append(f"позиция {n}: недопустимый vat_code")
+        if i.get("payment_subject") not in PAYMENT_SUBJECTS:
+            errs.append(f"позиция {n}: недопустимый payment_subject")
+        if i.get("payment_mode") not in PAYMENT_MODES:
+            errs.append(f"позиция {n}: недопустимый payment_mode")
+        try:
+            total += Decimal(i["amount"]["value"]) * Decimal(i["quantity"])
+        except Exception:
+            errs.append(f"позиция {n}: amount/quantity")
+    if items and total != Decimal(amount):
+        errs.append(f"сумма позиций {total} не равна сумме платежа {amount}")
+    return errs
+
+
 def build_receipt(order: dict, customer_email: str | None = None, customer_phone: str | None = None,
                   vat_code: int = 1, payment_subject: str = "service") -> dict[str, Any]:
     """54-FZ receipt from the cart. vat_code 1 = без НДС (типично для УСН)."""
@@ -84,5 +122,34 @@ class YooKassaREST:
     def cancel(self, payment_id: str) -> dict:
         return self._post(f"/payments/{payment_id}/cancel", {}, f"cancel-{payment_id}")
 
-    def refund(self, payment_id: str, amount: dict, key: str | None = None) -> dict:
-        return self._post("/refunds", {"payment_id": payment_id, "amount": amount}, key or f"ref-{uuid.uuid4()}")
+    def refund(self, payment_id: str, amount: dict, key: str | None = None, receipt: dict | None = None) -> dict:
+        body: dict[str, Any] = {"payment_id": payment_id, "amount": amount}
+        if receipt:
+            body["receipt"] = receipt
+        return self._post("/refunds", body, key or f"ref-{uuid.uuid4()}")
+
+    def _get(self, path: str, params: dict | None = None) -> dict:
+        r = self._http.get(path, params=params or {})
+        if r.status_code >= 400:
+            raise RestError(f"HTTP {r.status_code}")
+        return r.json()
+
+    def get_payment(self, payment_id: str) -> dict:
+        return self._get(f"/payments/{payment_id}")
+
+    def list_refunds(self, payment_id: str) -> dict:
+        return self._get("/refunds", {"payment_id": payment_id})
+
+    def charge_saved(self, payment_method_id: str, amount: dict, description: str, key: str,
+                     receipt: dict | None = None, metadata: dict | None = None) -> dict:
+        """Merchant-initiated (recurring) payment with a saved method; only under a recurring mandate."""
+        body: dict[str, Any] = {"amount": amount, "capture": True, "payment_method_id": payment_method_id,
+                                "description": description[:128], "metadata": metadata or {}}
+        if receipt:
+            body["receipt"] = receipt
+        return self._post("/payments", body, key)
+
+    def payout(self, amount: dict, destination: dict, description: str, key: str,
+               metadata: dict | None = None) -> dict:
+        return self._post("/payouts", {"amount": amount, "payout_destination_data": destination,
+                                       "description": description[:128], "metadata": metadata or {}}, key)

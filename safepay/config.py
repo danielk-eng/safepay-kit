@@ -44,6 +44,11 @@ class MerchantConfig:
     gateway_id: str | None = None
     agent_mandate: dict | None = None
     x402: dict | None = None
+    payment_flow: str = "invoice"           # invoice (MCP create_invoice) | rest_payment (REST + 54-FZ receipt)
+    raw: dict | None = None                 # full merchant YAML for feature sections
+
+    def section(self, name: str) -> dict:
+        return dict((self.raw or {}).get(name) or {})
 
     def item(self, sku: str) -> CatalogItem | None:
         return next((i for i in self.catalog if i.sku == sku), None)
@@ -91,6 +96,8 @@ def load_config(path: str | os.PathLike | None = None) -> MerchantConfig:
         reissue_expired=bool(rem.get("reissue_expired", True)),
         agent_mandate=d.get("agent_mandate"),
         x402=d.get("x402"),
+        payment_flow=str(pay.get("flow", "invoice")),
+        raw=d,
         refunds=RefundPolicy(
             window_days=int(ref.get("window_days", 14)),
             hard_limit=_dec(ref.get("hard_limit"), "100000"),

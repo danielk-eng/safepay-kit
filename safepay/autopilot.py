@@ -51,6 +51,8 @@ class Autopilot:
     def tick(self) -> TickReport:
         self.last_tick = self.now()
         rep = TickReport()
+        for order in self.store.orders(status="authorized"):
+            self.c.events.safe_poll(order)
         for order in self.store.orders(status="awaiting_payment"):
             rep.checked += 1
             oid = order["order_id"]

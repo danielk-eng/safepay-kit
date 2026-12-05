@@ -107,6 +107,11 @@ CREATE TABLE IF NOT EXISTS audit (
   prev_hash TEXT NOT NULL,
   hash TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS kv (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS outbox (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   ts TEXT NOT NULL,
@@ -138,6 +143,8 @@ class Store:
     def __init__(self, path: str = ":memory:", namespace: str = "default"):
         self.db = DB(path, namespace)
         self.db.script(SCHEMA)
+        for col, decl in (("flow", "TEXT"), ("extra", "TEXT")):
+            self.db.add_column("orders", col, decl)
 
     # --- checkouts ------------------------------------------------------
     def create_order(self, intent_key: str, customer: str, cart: list[dict], cart_hash: str,
@@ -159,9 +166,13 @@ class Store:
     def _order(row) -> dict:
         d = dict(row)
         d["cart"] = json.loads(d["cart"])
+        d["extra"] = json.loads(d["extra"]) if d.get("extra") else {}
+        d["flow"] = d.get("flow") or "invoice"
         return d
 
     def update_order(self, order_id: str, **fields) -> dict:
+        if isinstance(fields.get("extra"), dict):
+            fields["extra"] = _j(fields["extra"])
         fields["updated_at"] = now_iso()
         cols = ", ".join(f"{k}=?" for k in fields)
         self.db.execute(f"UPDATE orders SET {cols}, version=version+1 WHERE order_id=?", (*fields.values(), order_id))
@@ -169,6 +180,8 @@ class Store:
 
     def cas_status(self, order_id: str, expected: str, new: str, **fields) -> bool:
         """Compare-and-set status transition; False if another worker moved it first."""
+        if isinstance(fields.get("extra"), dict):
+            fields["extra"] = _j(fields["extra"])
         fields["status"] = new
         fields["updated_at"] = now_iso()
         cols = ", ".join(f"{k}=?" for k in fields)
@@ -314,6 +327,19 @@ class Store:
 
     def use_nonce(self, key: str) -> bool:
         return self.db.execute("INSERT OR IGNORE INTO nonces(key,created_at) VALUES(?,?)", (key, now_iso())) == 1
+
+    # --- key/value (REST mock state, subscriptions, settings) ---------------
+    def kv_get(self, key: str, default=None):
+        row = self.db.one("SELECT value FROM kv WHERE key=?", (key,))
+        return json.loads(row["value"]) if row else default
+
+    def kv_put(self, key: str, value) -> None:
+        if self.db.execute("UPDATE kv SET value=?, updated_at=? WHERE key=?", (_j(value), now_iso(), key)) == 0:
+            self.db.execute("INSERT OR IGNORE INTO kv(key,value,updated_at) VALUES(?,?,?)", (key, _j(value), now_iso()))
+
+    def kv_prefix(self, prefix: str) -> dict:
+        return {r["key"]: json.loads(r["value"]) for r in
+                self.db.all("SELECT key, value FROM kv WHERE key LIKE ? ORDER BY key", (prefix + "%",))}
 
     # --- outbox -----------------------------------------------------------
     def send(self, customer: str, text: str) -> None:

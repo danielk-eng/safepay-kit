@@ -87,6 +87,15 @@ class DB:
         rows = self.all(sql, args)
         return rows[0] if rows else None
 
+    def add_column(self, table: str, column: str, decl: str) -> None:
+        """Idempotent schema migration for tables created by older versions."""
+        if self.pg:
+            self.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {decl}")
+            return
+        cols = {r["name"] for r in self.all(f"PRAGMA table_info({table})")}
+        if column not in cols:
+            self.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
     def atomic(self, lock_id: int = 1):
         """Critical section across processes: pg advisory xact lock, or the local lock for SQLite."""
         from contextlib import contextmanager

@@ -51,7 +51,7 @@ def build_kit(merchant_path: str | None = None, db_path: str | None = None, live
     commerce = Commerce(cfg, mcp, store, signer, events)
     if llm is None and os.environ.get("LLM_API_KEY"):
         llm = LLM()
-    gateway = ApprovalGateway(commerce, default_executor())
+    gateway = ApprovalGateway(commerce, default_executor(store))
     refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, gateway=gateway)
     mid = ensure_agent_mandate(cfg, store, signer)
     kit = Kit(commerce, llm, refunds, Autopilot(commerce), default_mandate_id=lambda: mid)
