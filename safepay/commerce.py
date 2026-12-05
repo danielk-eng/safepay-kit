@@ -191,6 +191,8 @@ class Commerce:
             if not check_cart_mandate(self.signer, cm, order).ok:
                 raise CheckoutError("cart-мандат не прошёл проверку")
             self.store.save_mandate(cm)
+        if flow is None and customer_email and self.cfg.section("receipts").get("enabled"):
+            flow = "rest_payment"   # the buyer gave an email for a 54-FZ receipt: pay by card with a receipt
         flow = flow or order.get("flow") or self.cfg.payment_flow
         if flow == "rest_payment":
             return self._issue_rest_payment(order, mandate_id, cm, owner_approved, attempt, customer_email, capture)

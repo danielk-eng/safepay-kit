@@ -23,6 +23,13 @@ catalog:
     aliases: [ментор, консультация, разбор]
     max_qty: 5
 
+# 54-FZ receipts: when the buyer gives an email, the agent pays by card through REST create_payment
+# with a receipt built from the cart (REST mock until the shop secret key is set).
+receipts:
+  enabled: true
+  vat_code: 1            # без НДС (УСН)
+  payment_subject: service
+
 payments:
   invoice_ttl_hours: 72
   max_order_amount: "40000.00"
