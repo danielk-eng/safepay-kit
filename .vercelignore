@@ -2,3 +2,8 @@
 tests
 eval/out
 *.db
+.env.local
+.env
+uv.lock
+.vercel
+.pytest_cache
