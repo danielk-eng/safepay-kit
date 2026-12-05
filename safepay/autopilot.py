@@ -37,8 +37,10 @@ class TickReport:
 
 class Autopilot:
     def __init__(self, commerce: Commerce, now: Callable[[], dt.datetime] | None = None,
-                 time_scale: float | None = None):
+                 time_scale: float | None = None, llm=None, smart: bool | None = None):
         self.c = commerce
+        self.llm = llm
+        self.smart = commerce.cfg.section("dunning").get("smart", True) if smart is None else smart
         self.now = now or (lambda: dt.datetime.now(dt.timezone.utc))
         # Demo knob: SAFEPAY_TIME_SCALE=60 turns "remind after 60 min" into 60 seconds.
         self.time_scale = time_scale or float(os.environ.get("SAFEPAY_TIME_SCALE", "1"))
@@ -86,6 +88,8 @@ class Autopilot:
 
     # --- dunning --------------------------------------------------------
     def _maybe_remind(self, order: dict, rep: TickReport) -> None:
+        if self.smart:
+            return self._smart_remind(order, rep)
         sched = self.c.cfg.reminder_after_minutes
         n = int(order["reminders_sent"])
         if n >= len(sched):
@@ -103,6 +107,24 @@ class Autopilot:
         self.store.send(order["customer"], text)
         self.store.update_order(order["order_id"], reminders_sent=n + 1)
         self.store.audit("autopilot", "dunning.reminder", {"order_id": order["order_id"], "touch": n + 1})
+        rep.reminded.append(order["order_id"])
+
+    def _smart_remind(self, order: dict, rep: TickReport) -> None:
+        from .dunning import SmartDunning
+        planner = SmartDunning(self.c, self.llm)
+        now = self.now()
+        d = planner.decide(order, now, self.time_scale)
+        if d.action != "send":
+            return
+        n = int(order["reminders_sent"])
+        extra = dict(order.get("extra") or {})
+        extra["dunning"] = (extra.get("dunning") or []) + [{"at": now.strftime("%Y-%m-%dT%H:%M:%S"),
+                                                           "channel": d.channel, "why": d.why, "tone": d.tone}]
+        prefix = "" if d.channel == "chat" else f"[{d.channel}] "
+        self.store.send(order["customer"], prefix + d.text)
+        self.store.update_order(order["order_id"], reminders_sent=n + 1, extra=extra)
+        self.store.audit("autopilot", "dunning.reminder", {"order_id": order["order_id"], "touch": n + 1,
+                                                           "channel": d.channel, "why": d.why})
         rep.reminded.append(order["order_id"])
 
     def _reissue(self, order: dict, rep: TickReport) -> None:

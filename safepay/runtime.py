@@ -54,7 +54,7 @@ def build_kit(merchant_path: str | None = None, db_path: str | None = None, live
     gateway = ApprovalGateway(commerce, default_executor(store))
     refunds = RefundDesk(commerce, llm_triage(llm) if llm else None, gateway=gateway)
     mid = ensure_agent_mandate(cfg, store, signer)
-    kit = Kit(commerce, llm, refunds, Autopilot(commerce), default_mandate_id=lambda: mid)
+    kit = Kit(commerce, llm, refunds, Autopilot(commerce, llm=llm), default_mandate_id=lambda: mid)
     kit.live = live
     kit.mandate_id = mid
     return kit
