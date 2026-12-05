@@ -3,10 +3,10 @@ name = "safepay-kit"
 version = "0.1.0"
 description = "Autonomous AI cashier for YooKassa merchants, built on the YooKassa MCP server"
 requires-python = ">=3.11"
-dependencies = ["httpx>=0.27", "pyyaml>=6", "openai>=1.40", "fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.2", "cryptography>=42"]
+dependencies = ["httpx>=0.27", "pyyaml>=6", "openai>=1.40", "fastapi>=0.110", "uvicorn>=0.29", "psycopg[binary]>=3.2", "cryptography>=42", "segno>=1.6"]
 
 [project.optional-dependencies]
-dev = ["pytest>=8"]
+dev = ["pytest>=8", "zxing-cpp>=2", "pillow>=10"]   # zxing-cpp + pillow: independent QR decoder for tests/eval
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

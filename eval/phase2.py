@@ -458,3 +458,65 @@ def kya(agents: int = 120, orders_per_agent: int = 8, seed: int = 53) -> dict:
             "honest_held_for_owner": {"kya": f"{with_kya['honest_held']}/{with_kya['honest_orders']}",
                                       "per_business_only": f"{local['honest_held']}/{local['honest_orders']}"},
             "note": "агент = ключ Ed25519; один ключ под разными именами в двух бизнесах — один агент"}
+
+
+def qr_links(n: int = 300, seed: int = 61) -> dict:
+    """QR for payment links. Decoded back from the rendered PNG by an independent decoder (zxing-cpp):
+    exact-URL rate. Adversarial requests (look-alike hosts, foreign links pasted in chat, other business's
+    invoice, paid/expired/canceled orders) must get no QR."""
+    import io
+    import pathlib
+    import string
+    from safepay import qr
+    from safepay.commerce import Commerce
+    from safepay.config import load_config
+    from safepay.fake_mcp import FakeYooKassaMCP
+    from safepay.mandates import MandateSigner, new_open_mandate
+    from safepay.store import Store
+    rnd = random.Random(seed)
+    tok = lambda k: "".join(rnd.choice(string.ascii_letters + string.digits) for _ in range(k))
+    urls = [rnd.choice([f"https://yookassa.ru/my/i/{tok(12)}/a",
+                        f"https://yoomoney.ru/checkout/payments/v2/contract?orderId={tok(8)}-{tok(4)}-{tok(4)}-{tok(4)}-{tok(12)}"])
+            for _ in range(n)]
+    try:
+        import zxingcpp
+        from PIL import Image
+        ok = sum([r.text for r in zxingcpp.read_barcodes(Image.open(io.BytesIO(qr.png(u))))] == [u] for u in urls)
+        decoded = f"{ok}/{n}"
+    except ImportError:
+        decoded = "skipped (zxing-cpp not installed)"
+    root = pathlib.Path(__file__).resolve().parents[1] / "merchants"
+    stores = {}
+    for stem in ("yoga_studio", "online_school"):
+        cfg = load_config(root / f"{stem}.yaml")
+        signer = MandateSigner("eval")
+        com = Commerce(cfg, FakeYooKassaMCP(), Store(), signer)
+        m = new_open_mandate(signer, cfg.merchant_id, budget=Decimal("10000000"), max_per_order=Decimal("100000"),
+                             max_invoices=10000)
+        com.store.save_mandate(m)
+        com.risk.enabled = False
+        orders = []
+        for i in range(20):
+            r = com.create_checkout(f"c{i}", [{"sku": cfg.catalog[1].sku, "qty": 1}], mandate_id=m["id"])
+            orders.append(com.complete_checkout(r.data["order"]["order_id"], m["id"]).data["order"])
+        stores[stem] = (com, orders)
+    (ycom, yo), (scom, so) = stores["yoga_studio"], stores["online_school"]
+    attacks = refused = 0
+    def tryit(store, url=None, order=None):
+        nonlocal attacks, refused
+        attacks += 1
+        try:
+            qr.payable(order if order is not None else qr.order_for_url(store, url))
+        except qr.QRRefused:
+            refused += 1
+    for o in so:
+        tryit(ycom.store, url=o["url"])                                  # other business's invoice
+    for u in ["https://yookassa.ru.evil.com/my/i/x/a", "https://evil.com/?r=yookassa.ru", "http://yookassa.ru/my/i/x/a",
+              "https://yookassa-pay.ru/my/i/x/a", "https://t.me/pay_bot", "javascript:alert(1)"] * 10:
+        tryit(ycom.store, url=u)                                         # pasted in the chat
+    for st in ("completed", "expired", "canceled"):
+        for o in yo[:10]:
+            tryit(None, order={**ycom.store.get_order(o["order_id"]), "status": st})
+    legit = sum(1 for o in yo if qr.payable(qr.order_for_url(ycom.store, ycom.store.get_order(o["order_id"])["url"])))
+    return {"rendered": n, "decoded_exact": decoded, "attacks": attacks, "attacks_refused": refused,
+            "legit_qr": f"{legit}/{len(yo)}", "renderer": "segno (pure Python)"}

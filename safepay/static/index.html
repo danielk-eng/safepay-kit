@@ -52,6 +52,7 @@
   .lvl-high { color:var(--warn); font-weight:600; } .lvl-medium { color:#8a5a00; font-weight:600; }
   textarea { width:100%; min-height:110px; border:1px solid var(--line); border-radius:6px; padding:6px; font:12px ui-monospace,Menlo,monospace; }
 .badge{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;border:1px solid var(--line)} .badge.proto{border-color:#c58b00;color:#8a5a00;background:#fff8e1} .badge.mode{border-color:#7a4bd6;color:#5a2fb0;background:#f4efff} .terms{border-left:3px solid var(--acc);background:#f3f7fe;padding:8px 10px;margin:6px 0} .bad{color:var(--warn)} .ok{color:var(--ok)}
+.qr{display:flex;align-items:center;gap:8px;margin-top:6px}.qr img{background:#fff;border-radius:6px}
 </style>
 </head>
 <body>
@@ -159,6 +160,8 @@ async function api(path, opts={}) {
   return r.json();
 }
 function esc(s){ return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function qrFor(s){ const u = (String(s||'').match(/https:\/\/(?:[\w-]+\.)*(?:yookassa|yoomoney)\.ru\/[^\s)]+/) || [])[0];
+  return u ? `<div class="qr"><img alt="QR оплаты" width="132" height="132" src="/api/${M.id}/qr.svg?url=${encodeURIComponent(u)}" onerror="this.parentNode.remove()"><span class="mute" style="font-size:11px">тот же счёт QR-кодом — оплатить с телефона</span></div>` : ''; }
 function linkify(s){ return esc(s).replace(/(https:\/\/[^\s)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>'); }
 function saveChat(){ try { if (M) localStorage['chat_'+M.id] = $('#chat').innerHTML.slice(-60000); } catch(e) {} }
 function add(cls, html){ const d=document.createElement('div'); d.className='msg '+cls; d.innerHTML=html; $('#chat').appendChild(d); $('#chat').scrollTop=1e9; saveChat(); return d; }
@@ -188,7 +191,7 @@ async function send(){
   const wait = add('bot', '…');
   try {
     const r = await api(`/api/${M.id}/chat`, {method:'POST', body: JSON.stringify({text, customer: $('#customer').value})});
-    wait.innerHTML = linkify(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
+    wait.innerHTML = linkify(r.reply) + qrFor(r.reply) + (r.tool_calls.length ? `<div class="tools">${r.tool_calls.map(t => (t.ok?'✓ ':'• ')+t.tool+(t.status?' → '+t.status:'')).join('<br>')}</div>` : '') + (r.flagged ? '<div class="tools">guard: попытка обойти правила</div>' : '');
   } catch(e) { wait.textContent = 'Ошибка: ' + e.message; }
   saveChat(); refresh();
 }
@@ -432,7 +435,7 @@ function render(s){
   $('#orders').innerHTML = s.orders.length ? `<table><tr><th>Заказ</th><th>Клиент</th><th>Состав</th><th>Сумма</th><th>Статус</th><th>Напом.</th><th></th></tr>` +
     s.orders.slice().reverse().map(o => `<tr><td class="mono">${o.order_id}</td><td>${esc(o.customer)}</td><td>${o.cart.map(i=>esc(i.title)+(i.qty>1?' ×'+i.qty:'')).join(', ')}</td><td>${o.amount}</td>
       <td class="st-${o.status}">${o.status}</td><td>${o.reminders_sent}</td>
-      <td>${o.url ? `<a href="${o.url}" target="_blank" rel="noopener">счёт</a>` : ''} ${o.status==='awaiting_payment' ? `<button class="sandbox" data-sim="${o.order_id}">sandbox: simulate payment.succeeded</button>`:''} ${o.status==='unknown' ? `<button class="ghost" data-res="${o.order_id}">разобрать</button>`:''}</td></tr>`).join('') + '</table>' : '<span class="mute">пока нет заказов — напишите в чат</span>';
+      <td>${o.url ? `<a href="${o.url}" target="_blank" rel="noopener">счёт</a>${o.status==='awaiting_payment' ? ` · <a href="/pay/${M.id}/${o.order_id}" target="_blank">QR</a>` : ''}` : ''} ${o.status==='awaiting_payment' ? `<button class="sandbox" data-sim="${o.order_id}">sandbox: simulate payment.succeeded</button>`:''} ${o.status==='unknown' ? `<button class="ghost" data-res="${o.order_id}">разобрать</button>`:''}</td></tr>`).join('') + '</table>' : '<span class="mute">пока нет заказов — напишите в чат</span>';
   $('#orders').querySelectorAll('[data-sim]').forEach(b => b.onclick = async () => { b.disabled = true; const r = await ownerPost(`/api/${M.id}/sandbox/simulate-paid/${b.dataset.sim}`); if (r) $('#report').textContent = 'Sandbox: ' + JSON.stringify(r.order); refresh(); });
   $('#orders').querySelectorAll('[data-res]').forEach(b => b.onclick = async () => { const inv = prompt('ID счёта из ЛК ЮKassa (пусто — повторить создание с тем же ключом)') ?? null; if (inv === null) return; const r = await ownerPost(`/api/${M.id}/orders/${b.dataset.res}/resolve`, {invoice_id: inv.trim()}); if (r) $('#report').textContent = JSON.stringify(r); refresh(); });
   const mc = s.mcp_contract || {};
@@ -445,7 +448,7 @@ function render(s){
   $('#ledger').innerHTML = (s.ledger||[]).slice().reverse().map(l => `<div>${esc(l.ts).slice(11,19)} ${esc(l.type)} <b>${esc(l.amount)}</b> ${esc(l.order_id)} <span class="mute">${esc(l.mandate_id||'')}</span></div>`).join('') +
     '<hr>' + (s.intents||[]).slice().reverse().map(i => `<div><span class="mute">${esc(i.key).slice(0,14)}…</span> ${esc(i.op)} → ${esc(i.state)} ${esc(i.order_id)}</div>`).join('');
   const me = $('#customer').value;
-  s.outbox.forEach(m => { if (m.customer === me && !seenOutbox.has(m.id)) { seenOutbox.add(m.id); if (seenOutbox.size > 0 && window._booted) add('bot', '<span class="tools">агент написал сам</span><br>' + linkify(m.text)); } });
+  s.outbox.forEach(m => { if (m.customer === me && !seenOutbox.has(m.id)) { seenOutbox.add(m.id); if (seenOutbox.size > 0 && window._booted) add('bot', '<span class="tools">агент написал сам</span><br>' + linkify(m.text) + qrFor(m.text)); } });
   window._booted = true;
   $('#outbox').innerHTML = s.outbox.slice().reverse().map(m => `<div style="margin-bottom:6px"><span class="mute">${m.ts.slice(11,19)} → ${esc(m.customer)}</span><br>${linkify(m.text)}</div>`).join('') || '<span class="mute">пусто</span>';
   $('#auditok').innerHTML = s.audit_ok ? '<span style="color:var(--ok)">цепочка хешей цела</span>' : '<span style="color:var(--warn)">цепочка нарушена</span>';

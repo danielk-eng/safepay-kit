@@ -5,3 +5,4 @@ fastapi>=0.110
 uvicorn>=0.29
 psycopg[binary]>=3.2
 cryptography>=42
+segno>=1.6

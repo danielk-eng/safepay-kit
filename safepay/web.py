@@ -1159,3 +1159,49 @@ async def agent_block(merchant: str, fp: str, req: Request):
     rep = _kya().block(k.c.cfg.merchant_id, fp[:16], bool(body.get("blocked", True)))
     k.c.store.audit("owner", "kya.block" if body.get("blocked", True) else "kya.unblock", {"fp": fp[:16]})
     return rep
+
+
+def _qr_response(order):
+    from .qr import QRRefused, payable, svg
+    try:
+        url = payable(order)
+    except QRRefused as e:
+        raise HTTPException(e.status, e.why)
+    return Response(svg(url), media_type="image/svg+xml", headers={"cache-control": "no-store"})
+
+
+@app.get("/api/{merchant}/orders/{order_id}/qr.svg")
+def order_qr(merchant: str, order_id: str):
+    """QR of this order's YooKassa payment link (only while it awaits payment)."""
+    return _qr_response(kit(merchant).c.store.get_order(order_id))
+
+
+@app.get("/api/{merchant}/qr.svg")
+def link_qr(merchant: str, url: str = ""):
+    """QR for a payment link shown in the chat: drawn only if the URL is the link of an order of this business."""
+    from .qr import order_for_url
+    return _qr_response(order_for_url(kit(merchant).c.store, url))
+
+
+@app.get("/pay/{merchant}/{order_id}")
+def pay_page(merchant: str, order_id: str):
+    """Printable / reception-screen page: what is being paid, amount, QR and the same link as a button."""
+    from fastapi.responses import HTMLResponse
+    from .qr import QRRefused, payable, svg
+    k = kit(merchant)
+    o = k.c.store.get_order(order_id)
+    try:
+        url = payable(o)
+        body = (f"<div>{svg(url, 6)}</div><p><a href='{_esc(url)}'><button>Оплатить {_esc(o['amount'])} ₽ в ЮKassa"
+                f"</button></a></p><p class='m'>Наведите камеру телефона. Ссылка действует до "
+                f"{_esc((o.get('expires_at') or '')[:16].replace('T', ' '))} UTC. QR ведёт только в ЮKassa.</p>")
+    except QRRefused as e:
+        body = f"<p><b>{_esc(e.why)}</b></p>"
+    items = "".join(f"<li>{_esc(i['title'])} × {i['qty']} — {_esc(i['price'])} ₽</li>" for i in (o or {}).get("cart") or [])
+    html = (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Оплата</title>"
+            f"<style>body{{font-family:system-ui;max-width:420px;margin:24px auto;text-align:center}}"
+            f"ul{{text-align:left}}.m{{color:#666;font-size:13px}}button{{font-size:16px;padding:10px 18px;"
+            f"border:0;border-radius:8px;background:#111;color:#fff}}svg{{width:260px;height:260px}}</style>"
+            f"<h2>{_esc(k.c.cfg.name)}</h2><p class='m'>заказ {_esc(order_id)}</p><ul>{items}</ul>"
+            f"<h3>{_esc((o or {}).get('amount', ''))} ₽</h3>{body}")
+    return HTMLResponse(html, status_code=200 if o else 404)
