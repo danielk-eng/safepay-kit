@@ -42,6 +42,7 @@
 | 16 | Уведомления владельцу + одобрение в одно касание (HMAC-ссылка на точный эффект) | `safepay/notify.py` | `test_notify.py`, `test_web.py` | мессенджер симулирован |
 | 17 | Проактивный агент: брошенные корзины, win-back, здоровье мандата | `safepay/proactive.py` | `test_proactive.py` | только сообщения и предложения, без денег |
 | 18 | A/B дожима вживую (умный агент против расписания) | `safepay/ab.py` | `test_ab.py` | — |
+| 19 | Торг агентов: политика владельца, подписанное ценовое предложение | `safepay/negotiation.py`, `examples/buyer_agent.py` | `test_negotiation.py`, `test_web.py`, `test_agent.py` | — |
 
 ## Исправления по ревью
 
