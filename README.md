@@ -46,6 +46,31 @@
 
 Создания возвратов и автоплатежей в MCP нет, это ограничение ЮKassa: деньги от магазина двигает только человек. Поэтому возврат проходит через карточку владельца, а исполняется через REST API (`POST /v3/refunds` с `Idempotence-Key`, если задан секретный ключ) или вручную в личном кабинете.
 
+## Платёж за запрос (x402 на рублях)
+
+Coinbase x402 возвращает в HTTP код 402 для машинных платежей в стейблкоинах. SafePay Kit делает то же на ЮKassa:
+
+```bash
+curl -i https://safepay-kit-doug-e06f.vercel.app/x402/online_school/mentor-hour -H 'X-Client-Id: bot-1'
+# HTTP 402 + {"accepts":[{"scheme":"yookassa-invoice","maxAmountRequired":"2000.00","orderId":"SP-…","paymentUrl":"https://yookassa.ru/my/i/…"}]}
+# после оплаты счёта:
+curl -i …/x402/online_school/mentor-hour -H 'X-Client-Id: bot-1' -H 'X-PAYMENT: SP-…'
+# HTTP 200 + ресурс, в заголовке X-PAYMENT-RESPONSE расписка
+```
+
+Повторный запрос без оплаты возвращает тот же счёт, второй счёт не создаётся. Код: `safepay/x402.py`.
+
+## Расширения через REST API (нужен секретный ключ магазина)
+
+`safepay/rest.py` закрывает то, чего нет в MCP:
+
+- **Чеки 54-ФЗ из корзины.** С ними `create_payment` работает и в магазинах с обязательной фискализацией.
+- **Двухстадийный платёж.** `capture=false` → `waiting_for_capture` → capture после оказания услуги или cancel.
+- **Возвраты** с `Idempotence-Key` после решения владельца.
+- `metadata.order_id` в каждом платеже.
+
+Без ключа эти функции выключены. Возвраты тогда исполняет владелец вручную в личном кабинете, агент готовит ему инструкцию.
+
 ## Архитектура
 
 ```
