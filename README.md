@@ -292,6 +292,7 @@ cp .env.example .env   # заполнить YOOKASSA_MCP_TOKEN и LLM_API_KEY
 set -a; . ./.env; set +a
 uvicorn app:app --reload        # http://localhost:8000
 pytest -q                       # тесты, без сети
+pip install -e '.[dev]'         # по желанию: независимый QR-декодер для tests/test_qr.py (иначе 1 тест пропускается)
 python eval/run_eval.py         # метрики, без сети
 ```
 
