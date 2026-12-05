@@ -126,3 +126,23 @@ def test_dunning_explain_and_mcp_server_card():
     assert c["endpoint"] == "/mcp/yoga_studio" and "propose_refund" in names
     assert all(not t["annotations"].get("destructiveHint") for r in c["roles"].values() for t in r)
     assert {"approve_refund", "approve_payout"} <= set(c["human_only"])
+
+
+def test_notification_link_get_never_decides_post_does():
+    from urllib.parse import urlparse
+    k = client.post("/api/yoga_studio/mandates", json={"budget": "6000", "max_per_order": "3000"})
+    assert k.status_code == 200
+    body = {"customer": "notif-x", "items": [{"sku": "private", "qty": 2}], "idempotency_key": "notif-1"}
+    oid = client.post("/api/yoga_studio/checkout", json=body).json()["order"]["order_id"]
+    r = client.post(f"/api/yoga_studio/checkout/{oid}/complete").json()
+    assert r["status"] == "pending_approval"
+    items = client.get("/api/yoga_studio/notifications").json()["items"]
+    card = next(x for x in items if x.get("approval_id") == r["approval_id"])
+    u = urlparse(card["links"]["approve"])
+    page = client.get(u.path + "?" + u.query)
+    assert page.status_code == 200 and "<form" in page.text
+    assert client.get(f"/api/yoga_studio/state").json()["approvals"][-1]["status"] == "pending"
+    q = dict(x.split("=") for x in u.query.split("&"))
+    ok = client.post(u.path, data=q, headers={"accept": "application/json"})
+    assert ok.status_code == 200 and ok.json()["status"] == "awaiting_payment"
+    assert client.post(u.path, data=q, headers={"accept": "application/json"}).status_code == 403

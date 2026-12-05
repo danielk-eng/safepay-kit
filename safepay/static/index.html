@@ -99,10 +99,11 @@
       <div class="tabs" id="tabs">
         <button data-t="brief" class="on">Сводка дня</button><button data-t="dun">Дожим</button><button data-t="subs">Подписки</button><button data-t="risk">Риск</button>
         <button data-t="disp">Споры</button><button data-t="anal">Аналитика</button><button data-t="mkt">Выплаты продавцам</button>
-        <button data-t="wal">Кошелёк покупателя</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
+        <button data-t="wal">Кошелёк покупателя</button><button data-t="ph">Телефон владельца</button><button data-t="mcp">MCP-сервер</button><button data-t="onb">Подключить бизнес</button>
       </div>
       <div class="pane on" id="p-brief"><div class="row" style="margin:0 0 8px"><button class="ghost" id="b_refresh">Собрать сводку</button><button class="ghost" id="b_llm">Сводка словами (LLM)</button></div><pre id="brief" class="mute">…</pre></div>
       <div class="pane" id="p-dun"><div id="dun" class="mute">…</div></div>
+      <div class="pane" id="p-ph"><div id="phone" class="mute">…</div></div>
       <div class="pane" id="p-mcp"><div id="mcpcard" class="mute">…</div></div>
       <div class="pane" id="p-subs">
         <p style="margin:0 0 6px"><span class="badge proto">прототип протокола, не боевой рекуррент</span> <span class="badge mode" data-mode>REST: …</span></p>
@@ -196,6 +197,7 @@ document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => {
   if (b.dataset.t === 'brief') loadBrief(false);
   if (b.dataset.t === 'dun') loadDunning();
   if (b.dataset.t === 'mcp') loadMcp();
+  if (b.dataset.t === 'ph') loadPhone();
 });
 const RES = {ok:'✓', fired:'сработало', no:'—', wait:'ждём', stop:'стоп'};
 async function loadDunning(){
@@ -208,6 +210,17 @@ async function loadDunning(){
       <div class="mono" style="font-size:11px">${it.now.rules.map(r => `${esc(r.rule)}: <b>${RES[r.result] || esc(r.result)}</b> (${esc(r.detail)})`).join(' · ')}</div>
       ${it.history.length ? '<div class="mono" style="font-size:11px">было: ' + it.history.map(h => esc(h.at.slice(11,16) + ' ' + h.channel + ' ' + (h.tone||'') + ' — ' + (h.why||[]).join('; '))).join(' | ') + '</div>' : ''}
     </div>`).join('') : '<p class="mute">Неоплаченных счетов нет. Выставьте счёт в чате и не оплачивайте — через ~60 с агент напомнит сам.</p>');
+}
+async function loadPhone(){
+  const d = await api(`/api/${M.id}/notifications`);
+  $('#phone').innerHTML = `<p class="mute" style="margin-top:0">${esc(d.channel)}. Лента строится из журнала аудита и заявок approval gateway. Кнопки — одноразовые подписанные ссылки на точный эффект (сумма + состав), живут ${Math.round(d.link_ttl_s/60)} мин; открытие ссылки ничего не решает, решает кнопка на странице.</p>
+  <div style="max-width:430px;border:8px solid #222;border-radius:22px;padding:10px;background:#eef1f5;max-height:560px;overflow:auto">
+  ${d.items.length ? d.items.map(x => `<div style="background:#fff;border-radius:12px;padding:8px 10px;margin:6px 0;${x.kind === 'decision' ? 'border:2px solid #d97706' : ''}">
+    <div><span style="font-size:16px">${x.icon}</span> <b>${esc(x.title)}</b> <span class="mute" style="float:right;font-size:11px">${esc((x.ts||'').slice(11,16))} UTC</span></div>
+    ${x.text ? `<div class="mute" style="font-size:12px">${esc(x.text)}</div>` : ''}
+    ${x.links ? `<div class="row" style="margin-top:6px"><a target="_blank" href="${x.links.approve}"><button>Одобрить</button></a> <a target="_blank" href="${x.links.reject}"><button class="ghost">Отклонить</button></a> <span class="mute" style="font-size:11px">рекомендация агента: ${esc(x.recommendation||'—')}</span></div>` : ''}
+  </div>`).join('') : '<p class="mute">Пока пусто. Попросите в чате заказ дороже лимита мандата — сюда придёт заявка.</p>'}
+  </div>`;
 }
 async function loadMcp(){
   const c = await api(`/api/${M.id}/mcp-server`);

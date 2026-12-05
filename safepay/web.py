@@ -877,3 +877,64 @@ def health():
         except Exception as e:
             out[mid] = {"status": "error", "error": type(e).__name__}
     return {"ok": True, "mcp_contract": out, "public_demo": public_demo()}
+
+
+# --- owner notifications (messenger simulation) with one-tap signed decisions ---------------------------
+def _notifier(merchant: str):
+    from .notify import Notifier
+    return Notifier(kit(merchant).c)
+
+
+@app.get("/api/{merchant}/notifications")
+def notifications(merchant: str):
+    from .notify import TTL_S
+    return {"channel": "симуляция мессенджера владельца: наружу ничего не отправляется",
+            "link_ttl_s": TTL_S, "items": _notifier(merchant).feed()}
+
+
+_LINK_PAGE = """<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Решение владельца</title><style>body{{font:15px system-ui;max-width:420px;margin:30px auto;padding:0 14px}}
+.card{{border:1px solid #ddd;border-radius:10px;padding:14px}}button{{font:inherit;padding:10px 16px;border-radius:8px;
+border:0;background:{color};color:#fff;width:100%;margin-top:10px}}.mute{{color:#777;font-size:12px}}</style>
+<div class="card"><b>{title}</b><p>{body}</p>{form}<p class="mute">{note}</p></div></html>"""
+
+
+def _esc(x) -> str:
+    import html
+    return html.escape(str(x if x is not None else ""))
+
+
+@app.get("/n/{merchant}/{aid}")
+def link_page(merchant: str, aid: str, d: str = "", exp: str = "", sig: str = ""):
+    """GET never decides (messenger link previews must not approve). It shows the exact effect and a button."""
+    from fastapi.responses import HTMLResponse
+    n = _notifier(merchant)
+    ok, why, ap = n.check(aid, d, exp, sig)
+    verb = "Одобрить" if d == "approve" else "Отклонить"
+    if not ok:
+        return HTMLResponse(_LINK_PAGE.format(color="#999", title="Ссылка не сработала", body=_esc(why), form="",
+                                              note="Решение не принято. Откройте консоль владельца."), status_code=403)
+    body = (f"{verb} <b>{_esc(ap['kind'])}</b> на <b>{_esc(ap['amount'])} ₽</b> по заказу {_esc(ap['order_id'])}.<br>"
+            f"Причина: {_esc(ap.get('reason'))}<br>Рекомендация агента: {_esc(ap.get('recommendation'))}")
+    form = (f'<form method="post"><input type="hidden" name="d" value="{_esc(d)}"><input type="hidden" name="exp" '
+            f'value="{_esc(exp)}"><input type="hidden" name="sig" value="{_esc(sig)}"><button>{verb} — {_esc(ap["amount"])} ₽'
+            '</button></form>')
+    return HTMLResponse(_LINK_PAGE.format(color="#1a7f37" if d == "approve" else "#b42318", title="Решение владельца",
+                                          body=body, form=form, note="Ссылка одноразовая, действует 15 минут и только "
+                                          "на эту сумму и состав. Деньги двигает approval gateway."))
+
+
+@app.post("/n/{merchant}/{aid}")
+async def link_decide(merchant: str, aid: str, req: Request):
+    from fastapi.responses import HTMLResponse
+    from urllib.parse import parse_qs
+    raw = (await req.body()).decode()
+    f = {k: v[0] for k, v in parse_qs(raw).items()} if "=" in raw and not raw.startswith("{") else json.loads(raw or "{}")
+    k = kit(merchant)
+    out = _notifier(merchant).decide(k.refunds, aid, f.get("d", ""), f.get("exp", ""), f.get("sig", ""))
+    if "application/json" in (req.headers.get("accept") or ""):
+        return JSONResponse(out, status_code=200 if out.get("ok") else 403)
+    good = bool(out.get("ok"))
+    return HTMLResponse(_LINK_PAGE.format(color="#1a7f37", title="Готово" if good else "Не применено",
+                                          body=_esc(out.get("message") or out.get("status")), form="",
+                                          note=f"статус: {_esc(out.get('status'))}"), status_code=200 if good else 403)
