@@ -95,6 +95,8 @@ class Proactive:
             extra = o.get("extra") or {}
             if extra.get("proactive"):
                 continue
+            if extra.get("archived"):
+                continue                     # demo archive: test traffic is hidden and not worked
             if o["status"] == "ready_for_payment" and self._age_min(o["updated_at"], now) >= self.cart_after:
                 if not customer_ok(cust, "cart_recovery", oid):
                     continue

@@ -27,6 +27,18 @@ def test_cart_recovery_nudges_once_and_never_issues_invoice(env):
     assert any(x["action"] == "proactive.action" for x in env.store.audit_log(20))
 
 
+def test_archived_orders_are_not_worked(env):
+    """Demo archive hides test traffic in the console; archived carts must not be nudged either."""
+    oid = env.com.create_checkout("maria999999", [{"sku": "single"}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
+    assert _pro(env, 40).run()["actions"]                            # control: would be nudged
+    o2 = env.com.create_checkout("cart999999", [{"sku": "single"}], mandate_id=env.mandate["id"]).data["order"]["order_id"]
+    ex = env.store.get_order(o2).get("extra") or {}
+    env.store.update_order(o2, extra={**ex, "archived": True})
+    r = _pro(env, 80).run()
+    assert all(a["order_id"] != o2 for a in r["actions"])
+    assert env.store.outbox("cart999999") == []
+
+
 def test_per_customer_cap_quiet_hours_and_dry_run(env):
     for sku in ("single", "trial"):
         env.com.create_checkout("boris", [{"sku": sku}], mandate_id=env.mandate["id"])
