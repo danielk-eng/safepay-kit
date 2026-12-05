@@ -64,3 +64,24 @@ def test_cart_reply_format():
     r = cart_reply({"amount": "3870.00", "cart": [{"title": "A", "qty": 1, "price": "3870.00", "list_price": "4300.00",
                                                    "discount": {"why": "утренний"}}]})
     assert "~~4 300 ₽~~ **3 870 ₽** (утренний)" in r and "Итого: **3 870 ₽**" in r
+
+
+def test_model_total_without_cart_is_never_shown(tmp_path):
+    from types import SimpleNamespace as NS
+    import json as _j
+
+    class L:
+        def __init__(self):
+            self.n = 0
+
+        def chat(self, msgs, tools=None, **k):
+            self.n += 1
+            if self.n == 1:
+                return NS(content="Собрала: абонемент 4300 ₽, пробное 800 ₽. Итого: 5100 ₽", tool_calls=None)
+            if self.n == 2:
+                return NS(content="", tool_calls=[NS(id="a", function=NS(name="create_checkout", arguments=_j.dumps(
+                    {"items": [{"sku": "pass3", "qty": 1, "morning": True}, {"sku": "trial", "qty": 1}]})))])
+            raise AssertionError("third call not needed")
+    k = build_kit(str(ROOT / "merchants" / "yoga_studio.yaml"), db_path=str(tmp_path / "k.db"), live=False, llm=L())
+    t = k.chat("customer", "zoe", "я новичок, утром по будням, абонемент на 3 и пробное, если можно")
+    assert "5100" not in t.reply and "3 870 ₽" in t.reply and k.llm.n == 2

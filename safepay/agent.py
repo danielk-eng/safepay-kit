@@ -222,6 +222,7 @@ OWNER_SYSTEM = """Ты — операционный ИИ-помощник вла
 кнопкой в панели заявок. Отвечай кратко, цифрами."""
 
 
+_CART_TOTAL = re.compile(r"итого[^\n]{0,40}\d", re.I)
 _SUB_TOOLS = {"subscribe", "accept_subscription_terms", "my_subscriptions", "cancel_subscription"}
 
 
@@ -383,7 +384,7 @@ class Kit:
             reply = (f"Счёт выставлен на **{amt}**. Ссылка на оплату:\n{url}\n\n"
                      + (f"Действует до {msk}. " if msk else "") + "После оплаты напишите — проверю статус.")
         elif st == "pending_approval":
-            reply = (f"Сумма {amt} выше моего лимита — передал заказ владельцу на подтверждение. "
+            reply = (f"Заказ на {amt} вне лимитов, которые мне выдал владелец, — передал ему на подтверждение. "
                      "Как только он подтвердит, пришлю ссылку на оплату.")
         else:
             return None           # anything unusual: the model explains (the tool is idempotent)
@@ -605,6 +606,7 @@ class Kit:
             tools = [t for t in tools if t["function"]["name"] not in _SUB_TOOLS]
         calls: list[dict] = []
         self._llm_log: list = []
+        nudged = False
         for _ in range(max_steps):
             try:
                 m = self.llm.chat(msgs, tools=tools)
@@ -621,6 +623,15 @@ class Kit:
             tcs = getattr(m, "tool_calls", None) or []
             if not tcs:
                 reply = (m.content or "").strip()
+                if (scope == "customer" and not shown_order and _CART_TOTAL.search(reply)):
+                    # a total the model wrote itself, without a cart built by code: never show it
+                    self.c.store.audit("guard", "chat.unpriced_total", {"actor": actor, "text": reply[:200]})
+                    if not nudged:
+                        nudged = True
+                        msgs.append({"role": "system", "content": "Ты назвал итог, не собрав заказ. Суммы — только из "
+                                     "инструмента: вызови create_checkout с позициями клиента."})
+                        continue
+                    reply = "Назовите, пожалуйста, позицию и количество — соберу заказ с точной суммой."
                 if shown_order:
                     o = self.c.store.get_order(shown_order["order_id"])
                     if o and o["status"] == "ready_for_payment":
