@@ -67,12 +67,15 @@ def merchant_ids() -> list[str]:
 
 
 _ALIASES: dict[str, str] = {}
+TEST_SUFFIX = "_e2e"
 
 
 def _alias(merchant: str) -> str:
     """Links built by the core (consent, wallet) carry cfg.merchant_id; map it to the route slug."""
     if merchant in MERCHANTS or not merchant:
         return merchant
+    if merchant.endswith("-e2e"):
+        return _alias(merchant[:-4]) + TEST_SUFFIX
     if not _ALIASES:
         import yaml
         for slug, path in MERCHANTS.items():
@@ -103,6 +106,14 @@ def kit(merchant: str):
             return _kits[merchant]
     if merchant in MERCHANTS:
         k = build_kit(str(MERCHANTS[merchant]))
+    elif merchant.endswith(TEST_SUFFIX) and merchant[:-len(TEST_SUFFIX)] in MERCHANTS:
+        # test twin for e2e / load: same YAML, its own merchant id and store, 1-hour invoices, hidden from the UI —
+        # automated runs never eat the real demo business's daily cap or clutter its journal
+        import dataclasses
+        from .config import load_config
+        base = load_config(str(MERCHANTS[merchant[:-len(TEST_SUFFIX)]]))
+        k = build_kit(cfg=dataclasses.replace(base, merchant_id=base.merchant_id + "-e2e", name=base.name + " (тест)",
+                                              invoice_ttl_hours=1))
     else:
         rec = registry().get(merchant) if len(merchant) <= 32 else None
         if not rec:
@@ -1218,3 +1229,31 @@ def pay_page(merchant: str, order_id: str):
             f"<h2>{_esc(k.c.cfg.name)}</h2><p class='m'>заказ {_esc(order_id)}</p><ul>{items}</ul>"
             f"<h3>{_esc((o or {}).get('amount', ''))} ₽</h3>{body}")
     return HTMLResponse(html, status_code=200 if o else 404)
+
+
+@app.get("/api/{merchant}/limits")
+def limits(merchant: str):
+    """Daily cap and today's exposure (paid + still payable invoices)."""
+    return kit(merchant).c.limits()
+
+
+@app.post("/api/{merchant}/demo/release-unpaid")
+async def demo_release_unpaid(merchant: str, req: Request):
+    """Demo only (SAFEPAY_PUBLIC_DEMO=1, owner action): test-shop invoices can never be paid, so rehearsals pile up
+    'awaiting' invoices against the daily cap. The owner releases them from the cap; status, ledger and audit are kept,
+    and a late payment event is still processed normally. Not available outside the public demo."""
+    if not public_demo():
+        raise HTTPException(403, "only in the public demo (test shop)")
+    body = await req.json() if (await req.body()) else {}
+    _owner(req, body)
+    k = kit(merchant)
+    n, amount = 0, 0.0
+    for o in k.c.store.orders(status="awaiting_payment"):
+        ex = o.get("extra") or {}
+        if ex.get("cap_released"):
+            continue
+        k.c.store.update_order(o["order_id"], extra={**ex, "cap_released": True})
+        n += 1
+        amount += float(o["amount"])
+    k.c.store.audit("owner", "demo.cap_released", {"orders": n, "amount": f"{amount:.2f}"})
+    return {"ok": True, "released": n, "amount": f"{amount:.2f}", **k.c.limits()}

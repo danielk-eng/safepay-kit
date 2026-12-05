@@ -482,11 +482,33 @@ class Commerce:
                                        title, currency=order["currency"], cart_hash=order["cart_hash"])
 
     def _spent_today(self) -> Decimal:
-        today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-        return sum((Decimal(o["amount"]) for o in self.store.orders()
-                    if o["created_at"].startswith(today)
-                    and o["status"] in ("awaiting_payment", "authorized", "completed", "complete_in_progress", "unknown")),
-                   Decimal(0))
+        """Today's exposure: paid + still payable invoices. An unpaid invoice stops counting once it can no longer be
+        paid (its expires_at passed) or the owner released it in demo mode (see web: /demo/release-unpaid)."""
+        now = dt.datetime.now(dt.timezone.utc)
+        today = now.strftime("%Y-%m-%d")
+        total = Decimal(0)
+        for o in self.store.orders():
+            if not o["created_at"].startswith(today) or o["status"] not in (
+                    "awaiting_payment", "authorized", "completed", "complete_in_progress", "unknown"):
+                continue
+            if o["status"] == "awaiting_payment":
+                if (o.get("extra") or {}).get("cap_released"):
+                    continue
+                try:
+                    exp = dt.datetime.fromisoformat(str(o.get("expires_at") or "").replace("Z", "+00:00"))
+                    if exp.tzinfo is None:
+                        exp = exp.replace(tzinfo=dt.timezone.utc)
+                    if exp < now:
+                        continue
+                except ValueError:
+                    pass
+            total += Decimal(o["amount"])
+        return total
+
+    def limits(self) -> dict:
+        spent = self._spent_today()
+        return {"daily_cap": str(self.cfg.daily_cap), "spent_today": str(spent),
+                "remaining": str(max(self.cfg.daily_cap - spent, Decimal(0)))}
 
     def _get(self, order_id: str) -> dict:
         order = self.store.get_order(order_id)
