@@ -317,7 +317,7 @@ class Commerce:
         order = self.store.get_order(order_id)
         if not order:
             return
-        rest = order.get("flow") == "rest_payment"
+        rest = order.get("flow") in ("rest_payment", "recurring")
         if kind == "payment" and status not in PAID and not rest:
             return  # a canceled payment attempt does not close the invoice: the customer may retry
         if rest and kind == "payment":

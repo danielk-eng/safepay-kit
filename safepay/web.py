@@ -134,6 +134,7 @@ def _maybe_tick(k) -> None:
     if last is None or (dt.datetime.now(dt.timezone.utc) - last).total_seconds() >= AUTOPILOT_EVERY_S:
         try:
             k.autopilot.tick()
+            k.billing.tick()
         except Exception:  # never break the console because of a transient MCP error
             pass
 
@@ -161,6 +162,8 @@ def state(merchant: str):
             "events": [{x: e[x] for x in ("received_at", "source", "object_type", "object_id", "status", "order_id")}
                        for e in s.events(30)],
             "ledger": s.ledger()[-30:],
+            "subscriptions": k.billing.all()[-20:], "billing": k.billing.stats(),
+            "rest_mode": __import__("safepay.approvals", fromlist=["rest_mode"]).rest_mode(),
             "storage": s.db.kind + (" (fallback: postgres unavailable)" if s.db.kind != "postgres" and
                                     os.environ.get("DATABASE_URL") else ""),
             "audit": s.audit_log(40), "audit_ok": s.verify_audit(), "live": k.live,
@@ -230,6 +233,37 @@ async def webhook(merchant: str, req: Request):
         return k.c.events.handle_webhook(await req.json())
     except Exception as e:  # YooKassa retries on non-2xx; a broken body must not loop forever
         return JSONResponse({"accepted": False, "reason": type(e).__name__}, status_code=200)
+
+
+@app.post("/api/{merchant}/subscriptions")
+async def subscribe(merchant: str, req: Request):
+    b = await req.json()
+    k = kit(merchant)
+    return k.billing.subscribe(str(b.get("customer") or "guest")[:64], b.get("plan_id", ""), b.get("email"),
+                               mandate_id=k.mandate_id).as_dict()
+
+
+@app.post("/api/{merchant}/sandbox/billing")
+async def sandbox_billing(merchant: str, req: Request):
+    """SANDBOX ONLY: run recurring billing as if `days` had passed; optionally make the next
+    charge of every active subscription decline with a given reason (smart-retry demo)."""
+    import datetime as dt
+    try:
+        b = await req.json()
+    except Exception:
+        b = {}
+    owner = _owner(req, b)
+    k = kit(merchant)
+    from .approvals import rest_api
+    mode, api = rest_api(k.c.store)
+    if b.get("decline") and mode == "mock":
+        for sub in k.billing.all():
+            if sub.get("payment_method_id") and sub["status"] in ("active", "past_due"):
+                api.mock_transport.decline(sub["payment_method_id"], 1, str(b["decline"])[:40])
+    days = max(0, min(int(b.get("days", 0)), 400))
+    now = dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=days)
+    k.c.store.audit(owner, "sandbox.billing", {"days": days, "decline": b.get("decline")})
+    return {"sandbox": True, "as_of": now.isoformat()[:19], **k.billing.tick(now), **k.billing.stats()}
 
 
 @app.post("/api/{merchant}/orders/{order_id}/resolve")

@@ -294,7 +294,8 @@ class Store:
     # --- mandates (G1) ----------------------------------------------------
     def save_mandate(self, mandate: dict) -> None:
         body = {k: v for k, v in mandate.items() if not k.startswith("_")}
-        kind = "cart" if "cart" in mandate.get("vct", "") or "checkout" in mandate.get("vct", "") else "intent"
+        vct = mandate.get("vct", "")
+        kind = ("cart" if "cart" in vct or "checkout" in vct else "recurring" if "recurring" in vct else "intent")
         if self.db.one("SELECT mandate_id FROM mandates WHERE mandate_id=?", (mandate["id"],)):
             self.db.execute("UPDATE mandates SET body=? WHERE mandate_id=?", (_j(body), mandate["id"]))
         else:

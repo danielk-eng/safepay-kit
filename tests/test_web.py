@@ -72,3 +72,15 @@ def test_x402_endpoint_requires_signed_agent():
 def test_webhook_rejects_unknown_source_ip():
     r = client.post("/api/yoga_studio/webhooks/yookassa", json={"event": "payment.succeeded", "object": {"id": "x"}})
     assert r.status_code == 403
+
+
+def test_subscription_endpoints_sandbox_billing(monkeypatch):
+    monkeypatch.setenv("SAFEPAY_REST_MODE", "mock")
+    r = client.post("/api/yoga_studio/subscriptions", json={"customer": "sub-u", "plan_id": "monthly",
+                                                            "email": "u@example.com"}).json()
+    oid = r["subscription"]["first_order"]
+    client.post(f"/api/yoga_studio/sandbox/simulate-paid/{oid}", json={})
+    b = client.post("/api/yoga_studio/sandbox/billing", json={"days": 31}).json()
+    assert r["subscription"]["id"] in b["charged"]
+    s = client.get("/api/yoga_studio/state").json()
+    assert s["billing"]["by_status"]["active"] >= 1 and s["rest_mode"] == "mock"

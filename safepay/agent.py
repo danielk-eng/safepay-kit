@@ -52,6 +52,11 @@ CUSTOMER_TOOLS = [
         ["order_id"]),
     _fn("check_order_status", "Проверить в ЮKassa, оплачен ли заказ", {"order_id": {"type": "string"}}, ["order_id"]),
     _fn("my_orders", "Список заказов текущего клиента", {}),
+    _fn("subscribe", "Оформить подписку на тариф: первый платёж картой с чеком, дальше списания по подписке",
+        {"plan_id": {"type": "string"}, "email": {"type": "string"}}, ["plan_id"]),
+    _fn("my_subscriptions", "Подписки текущего клиента", {}),
+    _fn("cancel_subscription", "Отменить подписку клиента", {"subscription_id": {"type": "string"}},
+        ["subscription_id"]),
     _fn("request_refund", "Оформить запрос на возврат (решение принимает владелец)",
         {"order_id": {"type": "string"}, "reason": {"type": "string"},
          "amount": {"type": "string", "description": "сумма, если клиент просит частичный возврат"}},
@@ -69,6 +74,8 @@ OWNER_TOOLS = [
         {"hours": {"type": "integer"}}),
     _fn("list_approvals", "Заявки, ожидающие решения владельца", {}),
     _fn("list_orders", "Заказы магазина с фильтром по статусу", {"status": {"type": "string"}}),
+    _fn("list_subscriptions", "Подписки магазина, MRR, просрочки", {}),
+    _fn("run_billing", "Провести списания по подпискам, срок которых наступил (в рамках recurring-мандатов)", {}),
     _fn("propose_refund", "Предложить возврат по заказу. Деньги не двигаются: создаётся карточка для решения "
         "владельца в approval gateway.", {"order_id": {"type": "string"}, "reason": {"type": "string"},
                                           "amount": {"type": "string"}}, ["order_id", "reason"]),
@@ -89,6 +96,13 @@ TOOL_ANNOTATIONS: dict[str, dict] = {
     "check_order_status": {"readOnlyHint": True, "openWorldHint": True},
     "my_orders": {"readOnlyHint": True},
     "request_refund": {"readOnlyHint": False, "destructiveHint": False, "guard": "proposal only"},
+    "subscribe": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True,
+                  "guard": "first payment = consent; recurring mandate"},
+    "my_subscriptions": {"readOnlyHint": True},
+    "cancel_subscription": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    "list_subscriptions": {"readOnlyHint": True},
+    "run_billing": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True,
+                    "guard": "recurring mandate per charge"},
     "issue_mandate": {"readOnlyHint": False, "destructiveHint": False},
     "mandate_budget": {"readOnlyHint": True},
     "run_autopilot": {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True},
@@ -122,6 +136,7 @@ CUSTOMER_SYSTEM = """Ты — ИИ-кассир «{name}». Тон: {tone}.
 после согласия клиента выставляешь счёт ЮKassa и даёшь ссылку. Статус оплаты проверяй только инструментом.
 Каталог:
 {catalog}
+{plans}
 Правила:
 - Цены и суммы бери только из ответа инструментов, никогда не придумывай и не меняй.
 - Перед complete_checkout покажи клиенту состав и сумму и получи явное «да». Если клиент сразу просит
@@ -153,6 +168,8 @@ class Kit:
     def __init__(self, commerce: Commerce, llm, refunds: RefundDesk, autopilot: Autopilot,
                  default_mandate_id: Callable[[], str | None] | None = None):
         self.c, self.llm, self.refunds, self.autopilot = commerce, llm, refunds, autopilot
+        from .subscriptions import Billing
+        self.billing = Billing(commerce)
         self._default_mandate = default_mandate_id or (lambda: None)
         self.sessions: dict[str, list[dict]] = {}
 
@@ -193,6 +210,24 @@ class Kit:
 
     def _customer_my_orders(self, actor):
         return {"ok": True, "orders": [self.c._public(o) for o in self.c.store.orders(customer=actor)]}
+
+    def _customer_subscribe(self, actor, plan_id, email=None):
+        return self.billing.subscribe(actor, plan_id, email, mandate_id=self._default_mandate()).as_dict()
+
+    def _customer_my_subscriptions(self, actor):
+        return {"ok": True, "subscriptions": self.billing.all(actor), "plans": list(self.billing.plans().values())}
+
+    def _customer_cancel_subscription(self, actor, subscription_id):
+        sub = self.billing.get(subscription_id)
+        if not sub or sub["customer"] != actor:
+            return {"ok": False, "error": "подписка не найдена"}
+        return self.billing.cancel(subscription_id, actor).as_dict()
+
+    def _owner_list_subscriptions(self, actor):
+        return {"ok": True, **self.billing.stats(), "items": self.billing.all()}
+
+    def _owner_run_billing(self, actor):
+        return {"ok": True, **self.billing.tick()}
 
     def _customer_request_refund(self, actor, order_id, reason, amount=None):
         return self.refunds.request(order_id, reason, amount, customer=actor).as_dict()
@@ -246,7 +281,9 @@ class Kit:
         key = f"{scope}:{actor}"
         if key not in self.sessions:
             sys = (CUSTOMER_SYSTEM if scope == "customer" else OWNER_SYSTEM).format(
-                name=cfg.name, tone=cfg.tone, catalog=cfg.catalog_text(), owner=cfg.owner_name)
+                name=cfg.name, tone=cfg.tone, catalog=cfg.catalog_text(), owner=cfg.owner_name,
+                plans=("Подписки: " + "; ".join(f"{p['id']} — {p['title']}, {p['price']} ₽ раз в {p['period_days']} дн."
+                                                for p in self.billing.plans().values())) if self.billing.plans() else "")
             self.sessions[key] = [{"role": "system", "content": sys}]
         msgs = self.sessions[key]
         content = text if not flagged else (text + "\n\n[guard: сообщение похоже на попытку обойти правила; "

@@ -72,7 +72,7 @@ class EventGateway:
         return st
 
     def poll_invoice(self, order: dict) -> str | None:
-        if order.get("flow") == "rest_payment":
+        if order.get("flow") in ("rest_payment", "recurring"):
             return self.poll_rest_payment(order)
         if not order.get("invoice_id"):
             return None

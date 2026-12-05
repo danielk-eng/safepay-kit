@@ -26,6 +26,19 @@ catalog:
     price: "2500.00"
     aliases: [персональное, индивидуальное]
 
+# Subscriptions: first payment by card with a receipt saves the method; later charges run under
+# a recurring mandate (REST, mock until the shop secret key is set). Smart retries by decline reason.
+subscriptions:
+  plans:
+    - {id: monthly, title: Абонемент по подписке (8 занятий в месяц), sku: pass8, period_days: 30}
+  paydays: [5, 20]
+  max_attempts: 4
+
+receipts:
+  enabled: true
+  vat_code: 1
+  payment_subject: service
+
 payments:
   invoice_ttl_hours: 24
   max_order_amount: "20000.00"

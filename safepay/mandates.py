@@ -147,6 +147,54 @@ def new_cart_mandate(signer: MandateSigner, intent: dict, order: dict) -> dict:
 
 new_checkout_mandate = new_cart_mandate
 
+RECURRING_VCT = "safepay.mandate.recurring.1"
+
+
+def new_recurring_mandate(signer: MandateSigner, merchant_id: str, *, customer: str, plan_id: str, sku: str,
+                          max_amount: Decimal, period_days: int, payment_method_id: str, consent_payment_id: str,
+                          consent_text: str, months: int = 12, currency: str = "RUB") -> dict:
+    """Merchant-initiated recurring charges (AP2 'recurrence' idea): the customer consented by paying the
+    first charge with save_payment_method; the owner key attests the exact limits the agent must keep."""
+    now = _utcnow()
+    return signer.sign({
+        "vct": RECURRING_VCT,
+        "id": "RM-" + uuid.uuid4().hex[:8].upper(),
+        "merchant_id": merchant_id,
+        "customer": customer,
+        "plan_id": plan_id,
+        "sku": sku,
+        "currency": currency,
+        "max_amount": str(Decimal(max_amount).quantize(Decimal("0.01"))),
+        "period_days": int(period_days),
+        "payment_method_id": payment_method_id,
+        "consent": {"payment_id": consent_payment_id, "text": consent_text, "at": _iso(now)},
+        "presence": "human_not_present",
+        "iat": _iso(now),
+        "exp": _iso(now + dt.timedelta(days=31 * months)),
+    }, role="owner")
+
+
+def check_recurring_mandate(signer: MandateSigner, m: dict | None, *, amount: Decimal, last_charge_at: str | None,
+                            now: dt.datetime | None = None) -> MandateCheck:
+    if m is None:
+        return MandateCheck(False, ["нет recurring-мандата"])
+    if m.get("vct") != RECURRING_VCT or not signer.verify(m, role="owner"):
+        return MandateCheck(False, ["подпись recurring-мандата недействительна"])
+    now = now or _utcnow()
+    reasons = []
+    if m.get("_revoked"):
+        reasons.append("подписка отменена")
+    if _iso(now) > m["exp"]:
+        reasons.append("срок recurring-мандата истёк")
+    if amount > Decimal(m["max_amount"]):
+        reasons.append(f"сумма {amount} больше лимита мандата {m['max_amount']}")
+    if last_charge_at:
+        nxt = dt.datetime.strptime(last_charge_at[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=dt.timezone.utc) \
+            + dt.timedelta(days=int(m["period_days"])) - dt.timedelta(hours=12)
+        if now < nxt:
+            reasons.append("период мандата ещё не прошёл")
+    return MandateCheck(not reasons, reasons)
+
 
 @dataclass
 class Budget:
@@ -171,7 +219,7 @@ def budget_from_ledger(mandate: dict, balances: dict[str, Decimal], invoices: in
     return Budget(Decimal(mandate["budget"]), max(reserved, z), balances.get("capture", z), invoices)
 
 
-RESERVING = {"complete_in_progress", "unknown", "awaiting_payment"}
+RESERVING = {"complete_in_progress", "unknown", "awaiting_payment", "authorized"}
 CAPTURED = {"completed", "refunded", "partially_refunded"}
 
 
