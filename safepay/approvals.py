@@ -178,19 +178,89 @@ class ApprovalGateway:
                                                               "amount": amount, "recommendation": recommendation})
         return ap
 
+    def refund_position(self, order: dict) -> tuple[Decimal, bool, dict]:
+        """Refunded amount de-duplicated by YooKassa refund id. (amount, reliable, detail)
+
+        Local ledger entries carry the refund id as `ref` once a refund is confirmed.
+        Remote refunds (MCP get_refunds) are counted once each; a local entry is added
+        only if its id is not among them. If the remote list is available and a local
+        entry cannot be matched to it, the two sources cannot be reconciled safely ->
+        reliable=False and the caller must route to manual review (never max())."""
+        local = [(e["ref"] or "", Decimal(e["amount"])) for e in self.c.store.ledger(order_id=order["order_id"])
+                 if e["type"] == "refund"]
+        remote: list[tuple[str, Decimal]] | None = None
+        pid = order.get("payment_id")
+        if pid:
+            try:
+                items = self.c.mcp.call("get_refunds", {"payment_id": pid, "limit": 100}).get("items", [])
+                remote = [(r["id"], Decimal(r["amount"]["value"])) for r in items
+                          if r.get("status") in ("succeeded", "pending")]
+            except Exception:  # test shop: get_refunds is forbidden; the ledger is the source of truth
+                remote = None
+        if not remote:
+            return sum((a for _, a in local), Decimal(0)), True, {"source": "ledger", "local": len(local)}
+        ids = {rid for rid, _ in remote}
+        unmatched = [(ref, a) for ref, a in local if ref not in ids]
+        total = sum((a for _, a in remote), Decimal(0)) + sum((a for _, a in unmatched), Decimal(0))
+        return total, not unmatched, {"source": "ledger+yookassa", "remote": len(remote), "local": len(local),
+                                      "unmatched_local": [r for r, _ in unmatched]}
+
     def refunded_so_far(self, order: dict) -> Decimal:
-        """Max of the local ledger and YooKassa (refunds made in the dashboard count too)."""
-        local = sum((Decimal(e["amount"]) for e in self.c.store.ledger(order_id=order["order_id"])
-                     if e["type"] == "refund"), Decimal(0))
-        remote = Decimal(0)
+        return self.refund_position(order)[0]
+
+    def refunds_in_flight(self, order: dict, exclude: str | None = None) -> Decimal:
+        """Approved refunds not yet verified still reserve the amount (no double approvals)."""
+        return sum((Decimal(a["amount"]) for a in self.c.store.approvals()
+                    if a["kind"] == "refund" and a["order_id"] == order["order_id"] and a["approval_id"] != exclude
+                    and a["status"] in ("waiting_manual_execution", "verification_pending")), Decimal(0))
+
+    def confirm_manual(self, approval_id: str, owner: str, refund_id: str | None = None) -> Result:
+        """Owner says the manual refund was done in the YooKassa dashboard. The ledger is written
+        only after verification: by get_refunds when available, else by the owner's explicit
+        confirmation with the YooKassa refund id (recorded as such)."""
+        ap = self.c.store.get_approval(approval_id)
+        if not ap or ap["kind"] != "refund" or ap["status"] not in ("waiting_manual_execution",
+                                                                   "verification_pending"):
+            return Result(False, "invalid", "нет возврата, ожидающего ручного исполнения")
+        order = self.c.store.get_order(ap["order_id"])
+        amount = Decimal(ap["amount"])
+        found, verified_by = None, None
         if order.get("payment_id"):
             try:
-                items = self.c.mcp.call("get_refunds", {"payment_id": order["payment_id"]}).get("items", [])
-                remote = sum((Decimal(r["amount"]["value"]) for r in items
-                              if r.get("status") in ("succeeded", "pending")), Decimal(0))
-            except Exception:  # test shop: get_refunds is forbidden; the ledger is the source of truth
+                items = self.c.mcp.call("get_refunds", {"payment_id": order["payment_id"], "limit": 100}).get("items", [])
+                booked = {e["ref"] for e in self.c.store.ledger(order_id=order["order_id"]) if e["type"] == "refund"}
+                for r in items:
+                    if r.get("status") == "succeeded" and Decimal(r["amount"]["value"]) == amount \
+                            and r["id"] not in booked and (not refund_id or r["id"] == refund_id):
+                        found, verified_by = r["id"], "get_refunds"
+                        break
+            except Exception:
                 pass
-        return max(local, remote)
+        if not found and refund_id:
+            found, verified_by = refund_id.strip()[:64], "owner_confirmation"
+        if not found:
+            self.c.store.set_approval(approval_id, "verification_pending", owner)
+            return Result(False, "verification_pending",
+                          "возврат пока не виден в ЮKassa; укажите id возврата из личного кабинета для подтверждения")
+        return self._book_refund(ap, order, amount, found, verified_by, owner)
+
+    def _book_refund(self, ap: dict, order: dict, amount: Decimal, refund_id: str, verified_by: str,
+                     owner: str) -> Result:
+        self.c.store.post(order["order_id"], "refund", str(amount), order.get("mandate_id"), ref=refund_id)
+        total = self.refunded_so_far(order)
+        new = "refunded" if total >= Decimal(order["amount"]) else "partially_refunded"
+        if order["status"] in ("completed", "partially_refunded"):
+            self.c.store.cas_status(order["order_id"], order["status"], new)
+        self.c.store.set_approval(ap["approval_id"], "verified" if verified_by != "rest" else "executed", owner)
+        self.c.store.set_approval_detail(ap["approval_id"], {"refund_id": refund_id, "verified_by": verified_by})
+        self.c.events.emit("gateway", "refund", refund_id, "succeeded", order["order_id"],
+                           {"amount": str(amount), "verified_by": verified_by, "approval_id": ap["approval_id"]})
+        self.c.store.audit("gateway", "refund.booked", {"approval_id": ap["approval_id"], "refund_id": refund_id,
+                                                        "amount": str(amount), "verified_by": verified_by})
+        self.c.store.send(order["customer"], f"Возврат {amount} ₽ по заказу {order['order_id']} оформлен. "
+                                             "Деньги придут в течение нескольких дней.")
+        return Result(True, "executed" if verified_by == "rest" else "verified", "возврат проведён",
+                      {"refund_id": refund_id, "verified_by": verified_by})
 
     def decide(self, approval_id: str, approve: bool, owner: str, amount: str | None = None) -> Result:
         """Owner's one-click decision. The only path that moves money out."""
@@ -215,27 +285,50 @@ class ApprovalGateway:
                 if order["status"] in ("pending_approval", "ready_for_payment"):
                     self.c.cancel(order["order_id"], owner)
                 return Result(True, "rejected", "заказ отклонён владельцем")
+            expect = {"cart_hash": ap.get("cart_hash"), "amount": ap["amount"], "currency": ap.get("currency")}
+            if not ap.get("cart_hash") or ap["cart_hash"] != order["cart_hash"] or ap["amount"] != order["amount"] \
+                    or (ap.get("currency") or order["currency"]) != order["currency"]:
+                self.c.store.set_approval(approval_id, "stale", owner)
+                self.c.store.audit("guard", "checkout.approval_mismatch", {"approval_id": approval_id,
+                                                                          "order_id": order["order_id"]})
+                return Result(False, "stale", "заказ изменился после создания заявки — одобрение не применено")
             if order["status"] == "pending_approval":
                 self.c.store.cas_status(order["order_id"], "pending_approval", "ready_for_payment")
-            return self.c.complete_checkout(ap["order_id"], owner_approved=True)
+            return self.c.complete_checkout(ap["order_id"], owner_approved=True, expect=expect)
         if not approve:
             return Result(True, "rejected", "отклонено владельцем")
         key = f"{ap['kind']}-{approval_id}-{uuid.uuid5(uuid.NAMESPACE_OID, approval_id).hex[:12]}"
         if ap["kind"] == "refund":
             final = Decimal(amount or ap["amount"])
-            remaining = Decimal(order["amount"]) - self.refunded_so_far(order)  # re-validate right before money moves
+            refunded, reliable, detail = self.refund_position(order)  # re-validate right before money moves
+            if not reliable:
+                self.c.store.set_approval(approval_id, "manual_review", owner)
+                self.c.store.set_approval_detail(approval_id, detail)
+                return Result(False, "manual_review", "возвраты в учёте и в ЮKassa не сводятся однозначно — "
+                                                      "нужна ручная сверка перед новым возвратом", detail)
+            remaining = Decimal(order["amount"]) - refunded - self.refunds_in_flight(order, exclude=approval_id)
             if order["status"] not in ("completed", "partially_refunded") or final <= 0 or final > remaining:
                 self.c.store.set_approval(approval_id, "failed", owner)
                 return Result(False, "failed", f"к возврату доступно {remaining} ₽")
+            if final != Decimal(ap["amount"]):
+                self.c.store.db.execute("UPDATE approvals SET amount=? WHERE approval_id=?",
+                                        (str(final.quantize(Decimal("0.01"))), approval_id))
+                ap = self.c.store.get_approval(approval_id)
             res = self.executor.refund(order, str(final.quantize(Decimal("0.01"))), key)
-            if res["status"] in ("executed", "waiting_manual"):
-                self.c.store.post(order["order_id"], "refund", str(final), order.get("mandate_id"), ref=approval_id)
-                new = "refunded" if final >= remaining else "partially_refunded"
-                self.c.store.cas_status(order["order_id"], order["status"], new)
-                self.c.events.emit("gateway", "refund", approval_id, res["status"], order["order_id"],
-                                   {"amount": str(final), "executor": self.executor.name})
-                self.c.store.send(order["customer"], f"Возврат {final} ₽ по заказу {order['order_id']} одобрен."
-                                  + (" Деньги придут в течение нескольких дней." if res["status"] == "executed" else ""))
+            if res["status"] == "executed" and res.get("yookassa_id"):
+                out = self._book_refund(ap, order, final, res["yookassa_id"], "rest", owner)
+                return Result(True, "executed", "возврат исполнен через REST", {**res, **out.data})
+            if res["status"] == "waiting_manual":
+                # nothing is booked yet: the ledger changes only after the refund is verified
+                self.c.store.set_approval(approval_id, "waiting_manual_execution", owner)
+                self.c.store.set_approval_detail(approval_id, {"instruction": res.get("instruction")})
+                self.c.store.audit("gateway", "refund.waiting_manual_execution", {"approval_id": approval_id,
+                                                                                  "amount": str(final)})
+                return Result(True, "waiting_manual_execution",
+                              "одобрено; выполните возврат в личном кабинете ЮKassa и подтвердите", res)
+            self.c.store.set_approval(approval_id, "failed", owner)
+            self.c.store.audit("gateway", "refund.failed", {"approval_id": approval_id, **res})
+            return Result(False, "failed", "возврат не прошёл", res)
         elif ap["kind"] == "capture":
             res = self.executor.capture(order, amount or ap["amount"], key)
             if res["status"] == "executed":

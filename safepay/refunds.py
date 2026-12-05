@@ -64,7 +64,10 @@ class RefundDesk:
         pol = self.c.cfg.refunds
         if age > pol.window_days:
             return Result(False, "denied", f"прошло {age} дн., окно возврата {pol.window_days} дн.")
-        remaining = Decimal(order["amount"]) - self.gateway.refunded_so_far(order)
+        refunded, reliable, _ = self.gateway.refund_position(order)
+        if not reliable:
+            return Result(False, "manual_review", "возвраты в учёте и в ЮKassa не сводятся — передал владельцу на сверку")
+        remaining = Decimal(order["amount"]) - refunded - self.gateway.refunds_in_flight(order)
         req = parse_amount(amount) if amount else remaining
         if req is None or req <= 0 or req > remaining:
             return Result(False, "denied", f"можно вернуть не больше {remaining} ₽")

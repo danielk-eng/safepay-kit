@@ -100,9 +100,9 @@ class PayoutDesk:
                     b["in_window"] += line["net"]
         for p in self.history():
             b = bal.get(p["seller"])
-            if b and p["status"] in ("succeeded", "executed", "waiting_manual"):
+            if b and p["status"] in ("succeeded", "executed"):
                 b["paid_out"] += Decimal(p["amount"])
-            elif b and p["status"] == "pending":
+            elif b and p["status"] in ("pending", "waiting_manual_execution"):   # reserved, not yet paid
                 b["pending"] += Decimal(p["amount"])
         for ap in self.c.store.approvals("pending"):
             if ap["kind"] == "payout":
@@ -172,7 +172,7 @@ class PayoutDesk:
                "approval_id": ap["approval_id"], "mode": mode,
                "created_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         if api is None:
-            rec["status"] = "waiting_manual"
+            rec["status"] = "waiting_manual_execution"
         else:
             try:
                 r = api.payout({"value": str(amt), "currency": self.c.cfg.currency}, data,

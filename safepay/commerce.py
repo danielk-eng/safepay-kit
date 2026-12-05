@@ -143,6 +143,13 @@ class Commerce:
         if order["status"] not in ("ready_for_payment", "pending_approval"):
             raise CheckoutError(f"заказ {order_id} уже {order['status']}, корзину менять нельзя")
         cart, total = self._build_cart(items)
+        if order["status"] == "pending_approval":
+            # the owner approved (or will approve) an exact cart; a changed cart voids every pending approval
+            for ap in self.store.approvals("pending"):
+                if ap["kind"] == "checkout" and ap["order_id"] == order_id:
+                    self.store.set_approval(ap["approval_id"], "stale", "system")
+                    self.store.audit("guard", "checkout.approval_stale", {"approval_id": ap["approval_id"],
+                                                                         "order_id": order_id})
         order = self._move(order, "ready_for_payment", cart=json.dumps(cart, ensure_ascii=False, sort_keys=True),
                            cart_hash=cart_hash(cart), amount=_money(total))
         self.store.audit("agent", "checkout.cart_updated", {"order_id": order_id, "amount": order["amount"]})
@@ -157,7 +164,7 @@ class Commerce:
     # --- complete -------------------------------------------------------
     def complete_checkout(self, order_id: str, mandate_id: str | None = None, *, owner_approved: bool = False,
                           attempt: int = 0, flow: str | None = None, customer_email: str | None = None,
-                          capture: bool = True) -> Result:
+                          capture: bool = True, expect: dict | None = None) -> Result:
         """Issue exactly one YooKassa payment object for this checkout.
 
         flow="invoice": MCP create_invoice (default, works in the test shop).
@@ -172,6 +179,15 @@ class Commerce:
                           {"order": self._public(order)})
         if order["status"] == "canceled":
             return Result(False, "canceled", "заказ отменён")
+        if expect is not None and (expect.get("cart_hash") != order["cart_hash"] or
+                                   expect.get("amount") != order["amount"] or
+                                   (expect.get("currency") or order["currency"]) != order["currency"]):
+            # owner approval is for an exact effect: fail closed if the cart changed after approval
+            self.store.audit("guard", "checkout.approval_mismatch", {"order_id": order_id, "expected": expect,
+                                                                     "actual": {"cart_hash": order["cart_hash"],
+                                                                                "amount": order["amount"]}})
+            return Result(False, "stale", "корзина изменилась после одобрения — нужно новое решение владельца",
+                          {"order": self._public(order)})
 
         if self._spent_today() + Decimal(order["amount"]) > self.cfg.daily_cap:
             self.store.audit("policy", "checkout.denied", {"order_id": order_id, "reason": "daily_cap"})
@@ -399,12 +415,14 @@ class Commerce:
     def _ensure_checkout_approval(self, order: dict, reasons: list[str], title: str = "Заказ вне мандата агента") -> dict:
         for ap in self.store.approvals("pending"):
             if ap["kind"] == "checkout" and ap["order_id"] == order["order_id"]:
-                return ap
+                if ap.get("cart_hash") == order["cart_hash"] and ap["amount"] == order["amount"]:
+                    return ap
+                self.store.set_approval(ap["approval_id"], "stale", "system")
         if order["status"] == "ready_for_payment":
             self._move(order, "pending_approval")
         return self.store.add_approval("checkout", order["order_id"], order["amount"],
                                        "; ".join(reasons), "review" if title != "Заказ вне мандата агента" else "approve",
-                                       title)
+                                       title, currency=order["currency"], cart_hash=order["cart_hash"])
 
     def _spent_today(self) -> Decimal:
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")

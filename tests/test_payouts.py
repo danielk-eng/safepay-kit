@@ -92,4 +92,6 @@ def test_live_without_payout_keys_degrades_to_manual(mk, monkeypatch):
     monkeypatch.setenv("YOOKASSA_SECRET_KEY", "x")
     monkeypatch.delenv("YOOKASSA_PAYOUT_AGENT_ID", raising=False)
     r = ApprovalGateway(mk.com).decide(p["approval_id"], True, "owner")
-    assert r.status == "waiting_manual" and r.data["mode"] == "manual"
+    assert r.status == "waiting_manual_execution" and r.data["mode"] == "manual"
+    b = PayoutDesk(mk.com).balances()["timur"]
+    assert b["paid_out"] == "0.00" and b["pending"] == p["amount"]      # reserved, not counted as paid

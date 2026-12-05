@@ -193,6 +193,14 @@ async def decide(merchant: str, aid: str, req: Request):
     return kit(merchant).refunds.decide(aid, bool(b.get("approve")), owner, b.get("amount")).as_dict()
 
 
+@app.post("/api/{merchant}/approvals/{aid}/confirm")
+async def confirm_manual(merchant: str, aid: str, req: Request):
+    """Owner reports a manual refund done in the YooKassa dashboard; booked only after verification."""
+    b = await req.json()
+    owner = _owner(req, b)
+    return kit(merchant).refunds.gateway.confirm_manual(aid, owner, b.get("refund_id")).as_dict()
+
+
 @app.post("/api/{merchant}/mandates")
 async def issue_mandate(merchant: str, req: Request):
     b = await req.json()

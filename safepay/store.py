@@ -145,6 +145,8 @@ class Store:
         self.db.script(SCHEMA)
         for col, decl in (("flow", "TEXT"), ("extra", "TEXT")):
             self.db.add_column("orders", col, decl)
+        for col in ("currency", "cart_hash", "detail"):
+            self.db.add_column("approvals", col, "TEXT")
 
     # --- checkouts ------------------------------------------------------
     def create_order(self, intent_key: str, customer: str, cart: list[dict], cart_hash: str,
@@ -265,13 +267,18 @@ class Store:
 
     # --- approvals (G6) ---------------------------------------------------
     def add_approval(self, kind: str, order_id: str, amount: str, reason: str, recommendation: str,
-                     rationale: str, requested_by: str = "agent") -> dict:
+                     rationale: str, requested_by: str = "agent", currency: str | None = None,
+                     cart_hash: str | None = None) -> dict:
+        """An approval binds the exact effect: amount, currency and (for checkouts) the cart hash."""
         aid = "AP-" + uuid.uuid4().hex[:6].upper()
         self.db.execute("INSERT INTO approvals(approval_id,kind,order_id,amount,reason,recommendation,rationale,status,"
-                        "requested_by,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        "requested_by,created_at,currency,cart_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (aid, kind, order_id, amount, reason, recommendation, rationale, "pending", requested_by,
-                         now_iso()))
+                         now_iso(), currency, cart_hash))
         return self.get_approval(aid)
+
+    def set_approval_detail(self, aid: str, detail: dict) -> None:
+        self.db.execute("UPDATE approvals SET detail=? WHERE approval_id=?", (_j(detail), aid))
 
     def get_approval(self, aid: str) -> dict | None:
         return self.db.one("SELECT * FROM approvals WHERE approval_id=?", (aid,))

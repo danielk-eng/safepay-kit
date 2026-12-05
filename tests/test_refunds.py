@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from safepay.refunds import ManualExecutor, RefundDesk
 
 
@@ -25,7 +27,13 @@ def test_refund_never_executes_without_owner(env):
     assert r.status == "pending_owner" and r.data["recommendation"] == "partial" and r.data["amount"] == "4900.00"
     assert env.store.get_order(oid)["status"] == "completed"
     d = desk.decide(r.data["approval_id"], True, "owner")
-    assert d.status == "waiting_manual" and env.store.get_order(oid)["status"] == "partially_refunded"
+    assert d.status == "waiting_manual_execution" and env.store.get_order(oid)["status"] == "completed"
+    # owner refunded in the dashboard; get_refunds sees it -> verified and booked by refund id
+    rf = env.mcp.add_refund(env.store.get_order(oid)["payment_id"], "4900.00")
+    v = desk.gateway.confirm_manual(r.data["approval_id"], "owner")
+    assert v.status == "verified" and v.data == {"refund_id": rf["id"], "verified_by": "get_refunds"}
+    assert env.store.get_order(oid)["status"] == "partially_refunded"
+    assert desk.gateway.refunded_so_far(env.store.get_order(oid)) == Decimal("4900.00")   # not double-counted
 
 
 def test_refund_over_remaining_denied_in_code(env):
@@ -91,3 +99,19 @@ def test_rest_executor_uses_idempotence_key(env):
     r = desk.decide(ap, True, "owner")
     assert r.status == "executed" and keys[0].startswith("refund-")
     assert desk.decide(ap, True, "owner").status == "invalid"   # no double execution
+
+
+def test_mixed_local_and_remote_refunds_never_use_max(env):
+    gw = RefundDesk(env.com, fake_triage, ManualExecutor()).gateway
+    oid = _paid(env)
+    pid = env.store.get_order(oid)["payment_id"]
+    a = env.mcp.add_refund(pid, "1000.00")
+    env.store.post(oid, "refund", "1000.00", env.mandate["id"], ref=a["id"])      # same refund, both sides
+    env.mcp.add_refund(pid, "500.00")                                              # dashboard-only refund
+    total, ok, _ = gw.refund_position(env.store.get_order(oid))
+    assert ok and total == Decimal("1500.00")                                      # deduped, not max()/sum
+    env.store.post(oid, "refund", "700.00", env.mandate["id"], ref="AP-LEGACY")    # can't be matched
+    total, ok, d = gw.refund_position(env.store.get_order(oid))
+    assert not ok and d["unmatched_local"] == ["AP-LEGACY"]
+    desk = RefundDesk(env.com, fake_triage, ManualExecutor())
+    assert desk.request(oid, "ещё", amount="100.00").status == "manual_review"

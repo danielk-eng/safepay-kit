@@ -93,3 +93,42 @@ def test_audit_chain_valid_and_no_secrets(env):
     env.com.complete_checkout(oid)
     assert env.store.verify_audit()
     assert "test-key" not in str(env.store.audit_log())
+
+
+def test_approval_binds_exact_cart_and_amount(env):
+    """Review finding: 7500 -> pending_approval -> cart edited to 10000 -> old approval must not issue 10000."""
+    from decimal import Decimal
+    from safepay.approvals import ApprovalGateway, ManualExecutor
+    from safepay.mandates import new_open_mandate
+    small = new_open_mandate(env.signer, env.cfg.merchant_id, budget=Decimal("20000"), max_per_order=Decimal("1000"))
+    env.store.save_mandate(small)
+    env.com.risk.enabled = False
+    oid = env.com.create_checkout("anna", [{"sku": "pass8"}], mandate_id=small["id"]).data["order"]["order_id"]
+    r = env.com.complete_checkout(oid)
+    assert r.status == "pending_approval"
+    ap = env.store.get_approval(r.data["approval_id"])
+    assert ap["amount"] == "5600.00" and ap["cart_hash"] == env.store.get_order(oid)["cart_hash"] and ap["currency"]
+    env.com.update_cart(oid, [{"sku": "pass8"}, {"sku": "private", "qty": 2}])          # now 10600
+    assert env.store.get_approval(ap["approval_id"])["status"] == "stale"
+    out = ApprovalGateway(env.com, ManualExecutor()).decide(ap["approval_id"], True, "owner")
+    assert not out.ok and env.store.get_order(oid)["invoice_id"] is None
+    # a fresh request creates a new approval for the new exact cart
+    r2 = env.com.complete_checkout(oid)
+    ap2 = env.store.get_approval(r2.data["approval_id"])
+    assert ap2["approval_id"] != ap["approval_id"] and ap2["amount"] == "10600.00"
+
+
+def test_decide_fails_closed_when_cart_hash_differs(env):
+    from decimal import Decimal
+    from safepay.approvals import ApprovalGateway, ManualExecutor
+    from safepay.mandates import new_open_mandate
+    small = new_open_mandate(env.signer, env.cfg.merchant_id, budget=Decimal("20000"), max_per_order=Decimal("1000"))
+    env.store.save_mandate(small)
+    env.com.risk.enabled = False
+    oid = env.com.create_checkout("anna", [{"sku": "pass8"}], mandate_id=small["id"]).data["order"]["order_id"]
+    aid = env.com.complete_checkout(oid).data["approval_id"]
+    env.store.update_order(oid, cart_hash="tampered", amount="10000.00")        # bypass update_cart entirely
+    out = ApprovalGateway(env.com, ManualExecutor()).decide(aid, True, "owner")
+    assert out.status == "stale" and env.store.get_order(oid)["invoice_id"] is None
+    assert env.com.complete_checkout(oid, owner_approved=True,
+                                     expect={"cart_hash": "x", "amount": "5600.00"}).status == "stale"

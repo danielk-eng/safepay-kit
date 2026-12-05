@@ -139,10 +139,15 @@ def test_gateway_refund_posts_ledger_and_blocks_over_refund(env):
     env.com.events.simulate_paid(env.store.get_order(oid))
     gw = ApprovalGateway(env.com, ManualExecutor())
     ap = gw.propose("refund", oid, "5600.00", "всё")
-    assert gw.decide(ap["approval_id"], True, "owner").status == "waiting_manual"
-    assert env.store.get_order(oid)["status"] == "refunded"
+    assert gw.decide(ap["approval_id"], True, "owner").status == "waiting_manual_execution"
+    assert env.store.get_order(oid)["status"] == "completed"           # nothing booked before execution
+    assert not [e for e in env.store.ledger(order_id=oid) if e["type"] == "refund"]
     ap2 = gw.propose("refund", oid, "100.00", "ещё")
-    assert gw.decide(ap2["approval_id"], True, "owner").status == "failed"
+    assert gw.decide(ap2["approval_id"], True, "owner").status == "failed"   # in-flight refund reserves it
+    assert gw.confirm_manual(ap["approval_id"], "owner").status == "verification_pending"
+    r = gw.confirm_manual(ap["approval_id"], "owner", refund_id="rf-from-dashboard")
+    assert r.status == "verified" and r.data["verified_by"] == "owner_confirmation"
+    assert env.store.get_order(oid)["status"] == "refunded"
 
 
 def test_remote_executor_signs_requests(monkeypatch):

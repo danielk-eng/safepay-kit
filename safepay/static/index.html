@@ -165,9 +165,21 @@ function render(s){
      <span class="mute">${esc(a.reason)}</span><br>
      ${a.kind==='refund' ? `ИИ рекомендует: <b>${esc(a.recommendation)}</b> — ${esc(a.rationale)}<br>` : ''}
      <div class="row"><button data-a="${a.approval_id}" data-ok="1">Одобрить</button><button class="no" data-a="${a.approval_id}" data-ok="0">Отклонить</button></div></div>`).join('') : '<span class="mute">нет заявок</span>';
-  $('#approvals').querySelectorAll('button').forEach(b => b.onclick = async () => {
+  const manual = s.approvals.filter(a => ['waiting_manual_execution','verification_pending','manual_review'].includes(a.status));
+  if (manual.length) $('#approvals').innerHTML += manual.map(a => `<div style="margin:10px 0;padding:8px;border:1px dashed var(--line);border-radius:8px">
+     <b>${KIND[a.kind] || a.kind}</b> ${a.order_id} · <b>${a.amount} ₽</b> · <span class="st-unknown">${a.status}</span><br>
+     <span class="mute">${a.status==='manual_review' ? 'возвраты в учёте и ЮKassa не сводятся — сверьте вручную' :
+       'одобрено, но деньги ещё не ушли: выполните в ЛК ЮKassa и подтвердите (в учёт попадёт только после проверки)'}</span>
+     ${a.status!=='manual_review' ? `<div class="row"><input placeholder="id возврата из ЛК ЮKassa" data-rid="${a.approval_id}"><button class="ghost" data-confirm="${a.approval_id}">Проверить</button></div>` : ''}</div>`).join('');
+  $('#approvals').querySelectorAll('button[data-a]').forEach(b => b.onclick = async () => {
     const r = await ownerPost(`/api/${M.id}/approvals/${b.dataset.a}`, {approve: b.dataset.ok==='1'});
     if (r) $('#report').textContent = 'Approval gateway: ' + JSON.stringify(r);
+    refresh();
+  });
+  $('#approvals').querySelectorAll('button[data-confirm]').forEach(b => b.onclick = async () => {
+    const rid = $(`input[data-rid="${b.dataset.confirm}"]`).value.trim();
+    const r = await ownerPost(`/api/${M.id}/approvals/${b.dataset.confirm}/confirm`, {refund_id: rid || null});
+    if (r) $('#report').textContent = 'Проверка возврата: ' + JSON.stringify(r);
     refresh();
   });
   $('#orders').innerHTML = s.orders.length ? `<table><tr><th>Заказ</th><th>Клиент</th><th>Состав</th><th>Сумма</th><th>Статус</th><th>Напом.</th><th></th></tr>` +
