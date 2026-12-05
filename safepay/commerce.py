@@ -1,26 +1,44 @@
-"""ACP-like agent checkout on top of the YooKassa MCP.
+"""ACP-like agent checkout over the YooKassa MCP, with an explicit state machine.
 
-search_catalog -> create_checkout -> update_cart -> complete_checkout -> create_invoice
+  ready_for_payment ──complete──► complete_in_progress ──MCP ok──► awaiting_payment ──event──► completed
+        │   ▲                            │                                │                       │
+        │   └── update_cart              ├─timeout──► unknown ──resolve──┘                       ├─► refunded
+        ├──outside mandate──► pending_approval ──owner ok──► complete_in_progress                 └─► partially_refunded
+        └──cancel──► canceled            └─MCP rejected──► canceled        awaiting_payment ──event──► expired
 
 The YooKassa MCP has no Idempotence-Key and no metadata, so checkout state,
-idempotency and the checkout <-> invoice link live here. A checkout creates at
-most one invoice, whatever the agent or the network does.
+idempotency (safepay.intents) and the checkout <-> invoice link live here.
 """
 from __future__ import annotations
 
 import datetime as dt
+import json
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
 
 from .config import MerchantConfig
-from .mandates import (MandateSigner, check_open_mandate, cart_hash, new_checkout_mandate,
-                       check_checkout_mandate, budget_state)
+from .events import DEAD, PAID, EventGateway
+from .intents import IntentStore
+from .mandates import (MandateSigner, budget_from_ledger, budget_state, cart_hash, check_cart_mandate,
+                       check_intent_mandate, new_cart_mandate)
 from .mcp_client import MCPError, PaymentsBackend
 from .store import Store
 
-FINAL = {"pending", "paid", "expired", "refunded", "partially_refunded"}
+TRANSITIONS: dict[str, set[str]] = {
+    "ready_for_payment": {"ready_for_payment", "pending_approval", "complete_in_progress", "canceled"},
+    "pending_approval": {"ready_for_payment", "complete_in_progress", "canceled"},
+    "complete_in_progress": {"awaiting_payment", "unknown", "canceled"},
+    "unknown": {"awaiting_payment", "ready_for_payment", "canceled"},
+    "awaiting_payment": {"completed", "expired", "canceled"},
+    "completed": {"refunded", "partially_refunded"},
+    "partially_refunded": {"refunded", "partially_refunded"},
+    "expired": set(),
+    "canceled": set(),
+    "refunded": set(),
+}
+ISSUED = {"awaiting_payment", "completed", "expired", "refunded", "partially_refunded"}
 
 
 class CheckoutError(ValueError):
@@ -43,10 +61,24 @@ def _money(d: Decimal) -> str:
 
 
 class Commerce:
-    def __init__(self, cfg: MerchantConfig, mcp: PaymentsBackend, store: Store, signer: MandateSigner):
+    def __init__(self, cfg: MerchantConfig, mcp: PaymentsBackend, store: Store, signer: MandateSigner,
+                 events: EventGateway | None = None):
         self.cfg, self.mcp, self.store, self.signer = cfg, mcp, store, signer
+        self.intents = IntentStore(store, cfg.merchant_id)
+        self.events = events or EventGateway(store, mcp)
+        self.events.handlers.append(self._on_event)
 
-    # --- feed ---------------------------------------------------------
+    # --- state machine --------------------------------------------------
+    def _move(self, order: dict, new: str, **fields) -> dict:
+        cur = order["status"]
+        if new not in TRANSITIONS.get(cur, set()):
+            raise CheckoutError(f"переход {cur} → {new} запрещён")
+        if not self.store.cas_status(order["order_id"], cur, new, **fields):
+            raise CheckoutError("заказ изменён параллельно, повторите")
+        self.store.audit("checkout", "status", {"order_id": order["order_id"], "from": cur, "to": new})
+        return self.store.get_order(order["order_id"])
+
+    # --- feed -----------------------------------------------------------
     def product_feed(self) -> list[dict]:
         """Machine-readable catalog (ACP-like product feed)."""
         return [{"sku": i.sku, "title": i.title, "price": {"value": _money(i.price), "currency": self.cfg.currency},
@@ -64,7 +96,7 @@ class Commerce:
             out.append({"sku": i.sku, "title": i.title, "price": _money(i.price)})
         return out or ([] if q else self.search_catalog())
 
-    # --- cart ---------------------------------------------------------
+    # --- cart -----------------------------------------------------------
     def _build_cart(self, items: list[dict]) -> tuple[list[dict], Decimal]:
         if not items:
             raise CheckoutError("корзина пуста")
@@ -103,115 +135,164 @@ class Commerce:
 
     def update_cart(self, order_id: str, items: list[dict]) -> Result:
         order = self._get(order_id)
-        if order["status"] not in ("open", "needs_approval"):
+        if order["status"] not in ("ready_for_payment", "pending_approval"):
             raise CheckoutError(f"заказ {order_id} уже {order['status']}, корзину менять нельзя")
         cart, total = self._build_cart(items)
-        import json
-        order = self.store.update_order(order_id, cart=json.dumps(cart, ensure_ascii=False, sort_keys=True),
-                                        cart_hash=cart_hash(cart), amount=_money(total), status="open")
+        order = self._move(order, "ready_for_payment", cart=json.dumps(cart, ensure_ascii=False, sort_keys=True),
+                           cart_hash=cart_hash(cart), amount=_money(total))
         self.store.audit("agent", "checkout.cart_updated", {"order_id": order_id, "amount": order["amount"]})
-        return Result(True, "open", "корзина обновлена", {"order": self._public(order)})
+        return Result(True, order["status"], "корзина обновлена", {"order": self._public(order)})
 
-    # --- complete -----------------------------------------------------
-    def complete_checkout(self, order_id: str, mandate_id: str | None = None, *, owner_approved: bool = False) -> Result:
+    def cancel(self, order_id: str, actor: str = "agent") -> Result:
+        order = self._get(order_id)
+        order = self._move(order, "canceled")
+        self._release(order, "canceled")
+        return Result(True, "canceled", "заказ отменён", {"order": self._public(order)})
+
+    # --- complete -------------------------------------------------------
+    def complete_checkout(self, order_id: str, mandate_id: str | None = None, *, owner_approved: bool = False,
+                          attempt: int = 0) -> Result:
         """Issue exactly one YooKassa invoice for this checkout (via MCP create_invoice)."""
         order = self._get(order_id)
-        if order["status"] in FINAL:
+        if order["status"] in ISSUED:
             return Result(True, order["status"], "счёт уже выставлен, повторно не создаю",
-                          {"order": self._public(order), "replayed": True})
-        if order["status"] in ("creating", "uncertain"):
+                          {"order": self._public(order), "url": order.get("url"), "replayed": True})
+        if order["status"] in ("complete_in_progress", "unknown"):
             return Result(False, order["status"], "счёт в процессе создания или требует сверки; повтор заблокирован",
                           {"order": self._public(order)})
+        if order["status"] == "canceled":
+            return Result(False, "canceled", "заказ отменён")
 
-        spent = self._spent_today()
-        if spent + Decimal(order["amount"]) > self.cfg.daily_cap:
+        if self._spent_today() + Decimal(order["amount"]) > self.cfg.daily_cap:
             self.store.audit("policy", "checkout.denied", {"order_id": order_id, "reason": "daily_cap"})
             return Result(False, "denied", f"превышен дневной лимит магазина {self.cfg.daily_cap}")
 
         mandate_id = mandate_id or order.get("mandate_id")
+        if mandate_id and mandate_id != order.get("mandate_id"):
+            order = self.store.update_order(order_id, mandate_id=mandate_id)
         mandate = self.store.get_mandate(mandate_id) if mandate_id else None
         cm = None
         if not owner_approved:
-            chk = check_open_mandate(self.signer, mandate, order,
-                                     self.store.orders_by_mandate(mandate_id) if mandate_id else [])
+            chk = check_intent_mandate(self.signer, mandate, order,
+                                       self.store.orders_by_mandate(mandate_id) if mandate_id else [])
             if not chk.ok:
                 ap = self._ensure_checkout_approval(order, chk.reasons)
                 self.store.audit("policy", "checkout.needs_approval", {"order_id": order_id, "reasons": chk.reasons})
-                return Result(False, "needs_approval", "вне мандата агента — отправил владельцу на подтверждение",
-                              {"reasons": chk.reasons, "approval_id": ap["approval_id"], "order": self._public(order)})
-            cm = new_checkout_mandate(self.signer, mandate, order)
-            assert check_checkout_mandate(self.signer, cm, order).ok
-        order = self.store.update_order(order_id, status="creating", mandate_id=mandate_id)
+                return Result(False, "pending_approval", "вне мандата агента — отправил владельцу на подтверждение",
+                              {"reasons": chk.reasons, "approval_id": ap["approval_id"],
+                               "order": self._public(self._get(order_id))})
+            cm = new_cart_mandate(self.signer, mandate, order)
+            if not check_cart_mandate(self.signer, cm, order).ok:
+                raise CheckoutError("cart-мандат не прошёл проверку")
+            self.store.save_mandate(cm)
+        order = self._move(order, "complete_in_progress")
         expires = dt.datetime.now(dt.timezone.utc) + dt.timedelta(hours=self.cfg.invoice_ttl_hours)
         args: dict[str, Any] = {
             "amount": {"value": order["amount"], "currency": order["currency"]},
             "cart": [{"description": i["title"][:128], "price": {"value": i["price"], "currency": order["currency"]},
                       "quantity": i["qty"]} for i in order["cart"]],
             "expires_at": expires.strftime("%Y-%m-%dT%H:%M:%S.000Z"),
-            # MCP has no metadata: the checkout id goes into the description for reconciliation.
+            # MCP has no metadata: the checkout id goes into the description as a reconciliation marker.
             "description": f"{self.cfg.name[:90]} · заказ {order_id}",
         }
         if self.cfg.gateway_id:
             args["gateway_id"] = self.cfg.gateway_id
-        try:
-            inv = self.mcp.call("create_invoice", args)
-        except MCPError as e:
-            if e.transient:
-                # The invoice may or may not exist. Never retry blindly: reconcile first.
-                self.store.update_order(order_id, status="uncertain")
-                self.store.audit("mcp", "create_invoice.uncertain", {"order_id": order_id, "error": str(e)})
-                return Result(False, "uncertain", "ЮKassa не ответила вовремя; повтор заблокирован до сверки",
-                              {"order": self._public(self._get(order_id))})
-            self.store.update_order(order_id, status="failed")
-            self.store.audit("mcp", "create_invoice.failed", {"order_id": order_id, "error": str(e), "code": e.code})
-            return Result(False, "failed", f"ЮKassa отклонила счёт: {e}")
-        order = self.store.update_order(order_id, status="pending", invoice_id=inv["id"], url=inv.get("url"),
-                                        expires_at=inv.get("expires_at", args["expires_at"]))
-        self.store.audit("mcp", "create_invoice.ok", {"order_id": order_id, "invoice_id": inv["id"],
-                                                      "amount": order["amount"], "mandate_id": mandate_id,
-                                                      "checkout_mandate": cm["id"] if cm else None,
-                                                      "owner_approved": owner_approved})
-        return Result(True, "pending", "счёт выставлен", {"order": self._public(order), "url": order["url"]})
+        out = self.intents.run(order, "create_invoice", args, self.mcp.call, attempt=attempt)
+        if out.state == "unknown":
+            self._move(order, "unknown")
+            self.store.audit("mcp", "create_invoice.unknown", {"order_id": order_id, "error": out.error})
+            return Result(False, "unknown", "ЮKassa не ответила вовремя; повтор заблокирован до сверки",
+                          {"order": self._public(self._get(order_id))})
+        if out.state in ("failed", "in_flight"):
+            if out.state == "failed":
+                self._move(order, "canceled")
+            self.store.audit("mcp", f"create_invoice.{out.state}", {"order_id": order_id, "error": out.error})
+            return Result(False, "canceled" if out.state == "failed" else order["status"],
+                          f"ЮKassa отклонила счёт: {out.error}")
+        inv = out.result or {}
+        order = self._move(order, "awaiting_payment", invoice_id=inv["id"], url=inv.get("url"),
+                           expires_at=inv.get("expires_at", args["expires_at"]))
+        self.store.post(order_id, "reserve", order["amount"], mandate_id, ref=inv["id"])
+        self.store.audit("mcp", "create_invoice.ok", {
+            "order_id": order_id, "invoice_id": inv["id"], "amount": order["amount"], "mandate_id": mandate_id,
+            "cart_mandate": cm["id"] if cm else None, "owner_approved": owner_approved,
+            "intent_key": self.intents.key_for(order, "create_invoice", attempt)})
+        self.events.emit("local", "invoice", inv["id"], "pending", order_id, {"url": order["url"]})
+        return Result(True, "awaiting_payment", "счёт выставлен", {"order": self._public(order), "url": order["url"]})
 
-    # --- status -------------------------------------------------------
+    def resolve_unknown(self, order_id: str, invoice_id: str | None, actor: str = "owner") -> Result:
+        """Owner checked the YooKassa dashboard after a timeout: bind the found invoice or retry once."""
+        order = self._get(order_id)
+        if order["status"] != "unknown":
+            return Result(False, order["status"], "заказ не в статусе unknown")
+        if invoice_id:
+            inv = self.mcp.call("get_invoice", {"id": invoice_id})
+            if inv.get("amount", {}).get("value") != order["amount"]:
+                return Result(False, "unknown", "сумма найденного счёта не совпадает с заказом")
+            order = self._move(order, "awaiting_payment", invoice_id=inv["id"], url=inv.get("url"),
+                               expires_at=inv.get("expires_at"))
+            self.store.post(order_id, "reserve", order["amount"], order.get("mandate_id"), ref=inv["id"])
+            self.store.audit(actor, "unknown.resolved", {"order_id": order_id, "invoice_id": invoice_id})
+            return Result(True, "awaiting_payment", "счёт привязан", {"order": self._public(order)})
+        attempts = len(self.store.intents(order_id))
+        self._move(order, "ready_for_payment")
+        self.store.audit(actor, "unknown.retry", {"order_id": order_id, "attempt": attempts})
+        return self.complete_checkout(order_id, owner_approved=True, attempt=attempts)
+
+    # --- status via event gateway -----------------------------------------
     def refresh_status(self, order_id: str) -> Result:
         order = self._get(order_id)
-        if not order.get("invoice_id"):
-            return Result(True, order["status"], "счёт ещё не выставлен", {"order": self._public(order)})
-        if order["status"] not in ("pending",):
-            return Result(True, order["status"], "статус финальный", {"order": self._public(order)})
-        inv = self.mcp.call("get_invoice", {"id": order["invoice_id"]})
-        st = inv.get("status")
-        if st == "succeeded":
-            pd = inv.get("payment_details") or {}
-            pid = inv.get("payment_id") or (pd.get("id") if isinstance(pd, dict) else None)
-            order = self.store.update_order(order_id, status="paid", payment_id=pid)
-            self.store.audit("mcp", "invoice.paid", {"order_id": order_id, "invoice_id": order["invoice_id"],
-                                                     "amount": order["amount"]})
-        elif st in ("canceled", "expired"):
-            order = self.store.update_order(order_id, status="expired")
-            self.store.audit("mcp", "invoice.expired", {"order_id": order_id})
-        return Result(True, order["status"], f"статус счёта в ЮKassa: {st}", {"order": self._public(order)})
+        if order["status"] == "awaiting_payment":
+            self.events.poll_invoice(order)
+            order = self._get(order_id)
+        return Result(True, order["status"], f"статус: {order['status']}", {"order": self._public(order)})
 
-    # --- helpers ------------------------------------------------------
+    def _on_event(self, ev: dict) -> None:
+        order_id = ev.get("order_id")
+        if not order_id or not ev["type"].startswith("invoice."):
+            return
+        order = self.store.get_order(order_id)
+        if not order or order["status"] != "awaiting_payment":
+            return
+        status = ev["type"].split(".", 1)[1]
+        if status in PAID:
+            pid = (ev.get("data") or {}).get("payment_id")
+            order = self._move(order, "completed", payment_id=pid)
+            self.store.post(order_id, "capture", order["amount"], order.get("mandate_id"), ref=order["invoice_id"])
+            self.store.audit("events", "invoice.paid", {"order_id": order_id, "source": ev["source"],
+                                                        "amount": order["amount"]})
+        elif status in DEAD:
+            order = self._move(order, "expired")
+            self._release(order, status)
+
+    def _release(self, order: dict, why: str) -> None:
+        if any(e["type"] == "reserve" for e in self.store.ledger(order_id=order["order_id"])):
+            self.store.post(order["order_id"], "release", order["amount"], order.get("mandate_id"),
+                            ref=order.get("invoice_id") or why)
+            self.store.audit("ledger", "release", {"order_id": order["order_id"], "why": why})
+
+    # --- helpers ------------------------------------------------------------
     def budget(self, mandate_id: str) -> dict:
         m = self.store.get_mandate(mandate_id)
         if not m:
             raise CheckoutError("мандат не найден")
-        return budget_state(m, self.store.orders_by_mandate(mandate_id)).as_dict()
+        issued = sum(1 for o in self.store.orders_by_mandate(mandate_id) if o["status"] in ISSUED)
+        return budget_from_ledger(m, self.store.balances(mandate_id), issued).as_dict()
 
     def _ensure_checkout_approval(self, order: dict, reasons: list[str]) -> dict:
         for ap in self.store.approvals("pending"):
             if ap["kind"] == "checkout" and ap["order_id"] == order["order_id"]:
                 return ap
-        self.store.update_order(order["order_id"], status="needs_approval")
+        if order["status"] == "ready_for_payment":
+            self._move(order, "pending_approval")
         return self.store.add_approval("checkout", order["order_id"], order["amount"],
                                        "; ".join(reasons), "approve", "Заказ вне мандата агента")
 
     def _spent_today(self) -> Decimal:
         today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
         return sum((Decimal(o["amount"]) for o in self.store.orders()
-                    if o["created_at"].startswith(today) and o["status"] in ("pending", "paid", "creating", "uncertain")),
+                    if o["created_at"].startswith(today)
+                    and o["status"] in ("awaiting_payment", "completed", "complete_in_progress", "unknown")),
                    Decimal(0))
 
     def _get(self, order_id: str) -> dict:
@@ -225,3 +306,6 @@ class Commerce:
         keys = ("order_id", "customer", "cart", "amount", "currency", "status", "url", "expires_at", "invoice_id",
                 "mandate_id")
         return {k: order.get(k) for k in keys}
+
+
+__all__ = ["Commerce", "CheckoutError", "Result", "TRANSITIONS", "budget_state"]
